@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 import datetime
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
+import re
 from typing import Any, NamedTuple
 
 from beancount.core.amount import Amount
@@ -47,9 +48,12 @@ KINDS = (
     "adjust",
     "end",
     *PAPER,
+    "transfer",
     "carry-forward",
     "note",
 )
+#: How "carry-forward" names a tier.
+TIER_NAME = re.compile(r"tier\s+([1-9]\d{0,8})", re.IGNORECASE | re.ASCII)
 #: How many values follow each kind of directive.
 VALUE_COUNTS = {"start": 0, "add": 2, "reduce": 2}
 
@@ -193,6 +197,8 @@ class Paper:
     name: str
     amount: Decimal
     entry: Custom
+    #: Whether it's half of a "transfer", which counts as a contribution.
+    is_transfer: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +207,17 @@ class Move:
 
     date: datetime.date
     amount: Decimal
+    #: Whether it's out of a fund, and not from another period.
+    from_fund: bool = False
+
+
+@dataclass(frozen=True)
+class Hold:
+    """Keeps whatever reaches a tier for the next period."""
+
+    date: datetime.date
+    tier: int
+    entry: Custom
 
 
 @dataclass(frozen=True)
@@ -231,6 +248,7 @@ class Budget:
     tier_changes: list[TierChange] = field(default_factory=list)
     papers: list[Paper] = field(default_factory=list)
     moves: list[Move] = field(default_factory=list)
+    holds: list[Hold] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
 
     def lines(self, start: datetime.date, end: datetime.date) -> list[Line]:
@@ -442,7 +460,16 @@ class _Reader:
         if kind == "tier":
             is_good = len(rest) == 1 and isinstance(rest[0], Decimal)
         elif kind == "carry-forward":
-            is_good = len(rest) == 1 and isinstance(rest[0], Amount)
+            is_good = len(rest) == 1 and (
+                isinstance(rest[0], Amount)
+                or bool(isinstance(rest[0], str) and TIER_NAME.fullmatch(rest[0]))
+            )
+        elif kind == "transfer":
+            is_good = (
+                len(rest) in (2, 3)
+                and all(isinstance(name, str) and name for name in rest[:-1])
+                and isinstance(rest[-1], Amount)
+            )
         else:
             is_good = len(rest) == VALUE_COUNTS.get(kind, 1) and (
                 not rest or bool(isinstance(rest[0], str) and rest[0])
@@ -452,7 +479,9 @@ class _Reader:
                 "start": "nothing",
                 "tier": "the tier's number, without quotes",
                 "table": "the table, in quotes",
-                "carry-forward": "an amount, which can be negative",
+                "carry-forward": "an amount, which can be negative, or a tier, "
+                'e.g. "Tier 2"',
+                "transfer": "the fund it's from, the one it's to (if any) and an amount",
                 "note": "the text of the note",
                 "add": "a line's name and an amount",
                 "reduce": "a line's name and an amount",
@@ -679,10 +708,32 @@ class _Reader:
             self.error(entry, f"there is no line '{name}'")
         budget.papers.append(Paper(entry.date, kind, name, amount, entry))
 
+    def transfer(self, entry: Custom, budget: Budget) -> None:
+        """Read a "transfer" between funds, or from one to the top of tier 1."""
+        self.values(entry, (), budget.currency, extra=("comment",))
+        *names, amount = [value.value for value in entry.values[1:]]
+        try:
+            number = _parse_money("transfer", amount, budget.currency)
+        except ValueError as error:
+            self.error(entry, str(error))
+            return
+        if len(set(names)) < len(names):
+            self.error(entry, f"'{names[0]}' can't have a \"transfer\" to itself")
+        for name, kind in zip(names, ("reduce", "add")):
+            if not any(change.name == name for change in budget.changes):
+                self.error(entry, f"there is no line '{name}'")
+            budget.papers.append(Paper(entry.date, kind, name, number, entry, True))
+        if len(names) == 1:
+            budget.moves.append(Move(entry.date, number, from_fund=True))
+
     def move(self, entry: Custom, budget: Budget) -> None:
         """Read a "carry-forward"."""
         self.values(entry, (), budget.currency, extra=("comment",))
         amount = entry.values[1].value
+        if isinstance(amount, str):
+            number = int(TIER_NAME.fullmatch(amount)[1])
+            budget.holds.append(Hold(entry.date, number, entry))
+            return
         if amount.currency != budget.currency:
             self.error(
                 entry,
@@ -702,6 +753,8 @@ class _Reader:
                 line = entry.values[1].value
             if kind == "tier":
                 line = f"Tier {line}"
+            if kind == "transfer" and len(entry.values) == 4:
+                line = f"{line} to {entry.values[2].value}"
         if text:
             budget.notes.append(Note(entry.date, str(text), line))
 
@@ -775,6 +828,8 @@ def read_budgets(
                 reader.tier(entry, budget)
             elif kind in PAPER:
                 reader.paper(entry, kind, budget)
+            elif kind == "transfer":
+                reader.transfer(entry, budget)
             elif kind == "carry-forward":
                 reader.move(entry, budget)
             reader.note(entry, kind, budget)

@@ -174,9 +174,12 @@ Directive                       Meaning
 ``"end" "Name"``                Removes a line from this period on
 ``"add" "Name" 50.00 CAD``      Adds to a fund's balance, on paper
 ``"reduce" "Name" 50.00 CAD``   Takes from a fund's balance, on paper
+``"transfer" "A" "B" 50 CAD``   Moves money from one fund to another (see
+                                `Moving Money Between Funds`_)
 ``"clear" "Name"``              Sets a fund's balance to zero, on paper
 ``"carry-forward" 50.00 CAD``   Adds to this period's money, without counting as
                                 income (see `Carrying Money Forward`_)
+``"carry-forward" "Tier 2"``    Keeps what reaches that tier for the next period
 ``"note" "Text"``               Shows a comment with this period
 ==============================  ==============================================
 
@@ -380,8 +383,20 @@ it's never short, unlike a line with ``percent: 100`` that comes after others.
 Carrying Money Forward
 ----------------------
 
-To keep some of a period's money for later, take it out with a negative
-``"carry-forward"``, and put it into another period with a positive one:
+To pay for only the first tiers in a period, and keep the rest of its money for the
+next one, name the first tier to skip:
+
+.. code-block:: beancount
+
+   2026-04-30 custom "advanced-budget" "carry-forward" "Tier 2"
+     comment: "May will be tight"
+
+Whatever reaches tier 2 in April goes to the top of tier 1 in May, and it's worked out
+again if April's spending changes. In April, the lines in tier 2 and later are budgeted
+nothing. Anything spent on them is over budget, and doesn't change what's kept.
+
+To choose the amount or the period yourself, take it out with a negative amount, and
+put it into another period with a positive one:
 
 .. code-block:: beancount
 
@@ -392,11 +407,28 @@ To keep some of a period's money for later, take it out with a negative
 If the first period still had the money left after all its tiers, only the second is
 needed.
 
-- It joins the income at the top of tier 1, for the whole period that its date is in.
+- It joins the income at the top of tier 1, for the whole period that its date is in
+  (or the next period, with a tier).
 - It isn't income, so ``10% of income`` doesn't count it again. A plain ``10%`` does, as
   that's a share of whatever reaches the tier.
 - To move everything that's left, every period, set ``carry`` for the whole budget
   instead (see `A Whole Budget`_). With both, don't also carry the same money by hand.
+
+Moving Money Between Funds
+--------------------------
+
+.. code-block:: beancount
+
+   2026-04-10 custom "advanced-budget" "transfer" "Travel" "Gifts" 300.00 CAD
+   2026-04-10 custom "advanced-budget" "transfer" "Travel" 200.00 CAD
+
+The first moves money from one fund to another. The second has only one fund, so the
+money goes back to the top of tier 1, to be budgeted again. Like what's carried
+forward, it isn't income.
+
+A transfer counts as part of what each fund was given in the period. If more was taken
+out than the tiers put in, that's negative. It changes only the budget: if the funds are
+kept in different accounts (``asset``), move the real money too.
 
 Several Accounts in One Line
 ----------------------------
@@ -475,7 +507,8 @@ How It's Worked Out
 
 For each period:
 
-1. The period's own income (plus or minus what was carried) goes to the top of tier 1.
+1. The period's own income (plus or minus what was carried, and plus anything
+   transferred back from funds) goes to the top of tier 1.
 2. The tier's lines are funded in order, each in full before the next, until the
    money runs out; or in proportion (see `When a Tier Is Short`_). An ``overflow``
    line waits until after the true-up.
@@ -491,7 +524,7 @@ For each period:
 - With ``carry``, percentages apply to the carried money again, except for those of
   income.
 
-Paper transactions happen after the day's spending. On the first day of a period
+Paper transactions, and transfers, happen after the day's spending. On the first day of a period
 (or of the budget), they come before the contribution instead, to set an opening
 balance.
 

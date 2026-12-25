@@ -293,6 +293,83 @@ def test_carry_an_amount_as_well_as_what_is_left() -> None:
     assert [month.left for month in months[:3]] == [2500, 2500, 3000]
 
 
+HOBBY = line("Hobby", 'type: "savings"', "tier: 2", "amount: 200")
+GIFTS = line("Gifts", 'type: "savings"', "tier: 3", "percent: 50")
+
+
+def test_carry_forward_from_a_tier() -> None:
+    """The money that reaches it goes to next period, whatever it comes to."""
+    text = RENT + HOBBY + GIFTS + earn("2026-01-05", "1500") + earn("2026-02-05", "900")
+    text += carry("2026-01-31", '"Tier 2"')
+    for spent in (1000, 900):
+        rent = move("2026-01-09", "Expenses:Rent", str(spent))
+        january, february = periods(text + rent)[:2]
+        held = 1500 - spent
+        assert [tier.held for tier in january.tiers] == [0, held, 0]
+        assert [item.funded for item in january.funds] == [0, 0]
+        assert [item.short for item in january.funds] == [0, 0]
+        assert (january.held, january.left) == (held, 0)
+        # it's not income, and it's only for one period
+        assert (february.income, february.moved, february.held) == (900, held, 0)
+        assert february.tiers[0].inflow == 900 + held
+        assert find(february, "Hobby").funded == 200
+
+
+def test_carry_forward_twice_in_a_row() -> None:
+    text = RENT + HOBBY + "".join(earn(f"2026-0{n}-05", "1100") for n in (1, 2, 3))
+    text += "".join(move(f"2026-0{n}-06", "Expenses:Rent", "1000") for n in (1, 2, 3))
+    # the lowest of a period's tiers wins
+    text += carry("2026-01-31", '"tier 2"') + carry("2026-02-10", '"Tier 2"')
+    months = periods(text)[:3]
+    assert [month.held for month in months] == [100, 200, 0]
+    assert find(months[2], "Hobby").funded == 200
+    assert months[2].left == 100
+
+
+def test_carry_forward_doesnt_hide_spending() -> None:
+    """What's spent in a tier that's held back is over budget."""
+    text = RENT + FUN + earn("2026-01-05", "1500") + carry("2026-01-31", '"Tier 2"')
+    text += move("2026-01-06", "Expenses:Rent", "1000")
+    text += move("2026-01-07", "Expenses:Fun", "30")
+    january, february = periods(text)[:2]
+    assert (january.held, january.left) == (500, -30)
+    assert february.tiers[0].inflow == 500
+    months = run(START + "  carry: TRUE\n" + text).budgets[0].periods
+    assert months[1].tiers[0].inflow == 470  # so no money is made up
+
+
+def test_carry_forward_needs_the_tier() -> None:
+    text = START + RENT + HOBBY + carry("2026-01-31", '"Tier 3"')
+    [error] = run(text).errors
+    assert "no tier 3 in 2026-01" in error.message
+
+
+def test_transfer_between_funds() -> None:
+    text = RENT + HOBBY + GIFTS + earn("2026-01-05", "1600")
+    text += move("2026-01-06", "Expenses:Rent", "1000")
+    text += paper("2026-01-10", "transfer", "Hobby", '"Gifts" 300 CAD')
+    january, february = periods(text)[:2]
+    hobby, gifts = january.funds
+    assert (hobby.funded, hobby.contributed, hobby.closing) == (200, -100, -100)
+    assert (gifts.funded, gifts.contributed, gifts.closing) == (200, 500, 500)
+    assert (hobby.done, hobby.difference) == (-100, -300)
+    assert (hobby.paper, gifts.paper, january.left) == (0, 0, 200)
+    assert [item.opening for item in february.funds] == [-100, 500]
+    assert [item.contributed for item in february.funds] == [0, 0]
+
+
+def test_transfer_back_to_the_tiers() -> None:
+    text = RENT + HOBBY + earn("2026-01-05", "1200") + earn("2026-02-05", "900")
+    text += move("2026-01-06", "Expenses:Rent", "1000")
+    text += move("2026-02-06", "Expenses:Rent", "1000")
+    text += paper("2026-02-01", "transfer", "Hobby", "150 CAD")
+    february = periods(text)[1]
+    assert (february.income, february.moved, february.returned) == (900, 0, 150)
+    assert find(february, "Rent").funded == 1000
+    hobby = find(february, "Hobby")
+    assert (hobby.funded, hobby.contributed, hobby.closing) == (50, -100, 100)
+
+
 def test_closest_account_wins() -> None:
     food = line("Food", "amount: 500 CAD", 'accounts: "Expenses:Food"')
     out = line("Out", "amount: 50 CAD", 'accounts: "Expenses:Food:Out"')
@@ -873,6 +950,7 @@ def test_averages_follow_the_cadence() -> None:
         (START + RENT + share("Rent", "tier: 1", "percent: 5"), "already in tier 1"),
         (START + RENT + share("Rent", "percent: 5"), "needs a 'tier'"),
         (START + carry("2026-01-01", '"5"'), "an amount, which can be negative"),
+        (START + carry("2026-01-01", '"Tier 0"'), "or a tier"),
         (START + carry("2026-01-01", "5 USD"), '"carry-forward" must be in CAD'),
         (START + line("X", "percent-of-income: 101"), "'percent-of-income' must be"),
         (START + RENT + share("Rent", "tier: 2"), "needs an 'amount', 'percent' or"),
@@ -894,6 +972,23 @@ def test_averages_follow_the_cadence() -> None:
         (START + tier("1", "fair"), "'funding' must be"),
         (START + RENT + paper("2026-01-01", "clear", "Rnet"), "no line 'Rnet'"),
         (START + RENT + paper("2026-01-01", "clear", "Rent"), "no balance to change"),
+        (
+            START + RENT + paper("2026-01-01", "transfer", "Rent", "5 CAD"),
+            "no balance to change",
+        ),
+        (
+            START + SPARE + paper("2026-01-01", "transfer", "Spare", '"Rnet" 5 CAD'),
+            "no line 'Rnet'",
+        ),
+        (
+            START + SPARE + paper("2026-01-01", "transfer", "Spare", '"Spare" 5 CAD'),
+            "to itself",
+        ),
+        (
+            START + SPARE + paper("2026-01-01", "transfer", "Spare", "5 USD"),
+            "must be in CAD",
+        ),
+        (START + SPARE + paper("2026-01-01", "transfer", "Spare"), "the fund it's"),
         (START + RENT + paper("2026-01-01", "add", "Rent"), "a line's name and an"),
         (
             START + RENT + move("2026-01-02", "Expenses:Fun", "5", 'budget-line: "X"'),
@@ -1030,6 +1125,20 @@ def test_bars_stack() -> None:
             + carry("2026-02-01", "-200 CAD"),
             "  carry: TRUE\n",
         ),
+        # keeping a tier's money, with spending and a refund in it too
+        (earn("2026-01-01", "3000") + carry("2026-01-01", '"Tier 2"'), ""),
+        (
+            earn("2026-01-01", "3000")
+            + carry("2026-01-01", '"Tier 1"')
+            + move("2026-01-09", "Expenses:Food", "40"),
+            "",
+        ),
+        (
+            earn("2026-01-01", "3000")
+            + carry("2026-01-01", '"Tier 1"')
+            + move("2026-01-09", "Expenses:Food", "-40"),
+            "",
+        ),
         # carrying forward, both ways
         (earn("2026-01-01", "3000"), "  carry: TRUE\n"),
         (
@@ -1143,6 +1252,9 @@ def test_fava_page(tmp_path: Path) -> None:
         + line("Trip <b>", "tier: 2", *trip, on=str(last))
         + line("Tithing", 'type: "savings"', "percent-of-income: 10", on=str(last))
         + carry(str(last), '50 CAD\n  comment: "From the summer"')
+        + paper(str(last), "transfer", "Trip <b>", '"Tithing" 7 CAD')
+        + paper(str(last), "transfer", "Tithing", "3 CAD")
+        + carry(str(datetime.date.today()), '"Tier 2"')
         + paper(str(last), "note", "Slow month")
         + earn(str(last), "1234")
         + move(str(last), "Expenses:Fun", "11"),
@@ -1165,6 +1277,8 @@ def test_fava_page(tmp_path: Path) -> None:
     page = client.get(f"{url}?period={last}").text
     assert "1234" in page
     assert "Slow month" in page
+    assert re.search(r"From funds</dt><dd>\s*3", page)
+    assert "carried forward and from funds" in page
     assert "10% of income" in page
     assert re.search(r"Carried in</dt><dd>\s*50", page)
     assert f"<li>{last}: From the summer</li>" in page
@@ -1188,6 +1302,8 @@ def test_fava_page(tmp_path: Path) -> None:
     changes = page.split('id="budget-period"')[1]
     assert "as if income were 5432 CAD" in changes
     assert "Income: 5432" in changes
+    assert "Kept for the next period</dt>" in changes
+    assert "Kept for the next period</em>" in changes
     assert client.get(url + "?income=x&period=x&budget=x").status_code == 200
     assert "nothing in the dates" in client.get(url + "?time=2020").text
 

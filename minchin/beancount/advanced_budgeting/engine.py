@@ -62,6 +62,8 @@ class LineResult:
     suggested: Decimal | None = None
     # The balance, for funds only
     opening: Decimal = ZERO
+    #: Net, by "transfer" directives; negative if more was taken out.
+    transferred: Decimal = ZERO
     paper: Decimal = ZERO
     closing: Decimal = ZERO
     #: For target funds: everything saved so far, including what's been spent.
@@ -80,14 +82,21 @@ class LineResult:
         return self.closing if self.line.is_fund else self.funded - self.actual
 
     @property
+    def contributed(self) -> Decimal:
+        """What a fund got from the tiers and from other funds, less what it gave."""
+        return self.funded + self.transferred
+
+    @property
     def done(self) -> Decimal:
         """What to compare with the plan: money spent or, for funds, put in."""
-        return self.funded if self.line.is_fund else self.actual
+        return self.contributed if self.line.is_fund else self.actual
 
     @property
     def difference(self) -> Decimal:
         """How far ``done`` is from the plan; negative is bad."""
-        return -self.short if self.line.is_fund else self.planned - self.actual
+        if self.line.is_fund:
+            return self.contributed - self.planned
+        return self.planned - self.actual
 
 
 @dataclass
@@ -125,6 +134,8 @@ class TierResult:
     funding: str
     portions: list[Portion] = field(default_factory=list)
     outflow: Decimal = ZERO
+    #: What it kept for the next period, instead of paying for its lines.
+    held: Decimal = ZERO
 
     def total(self, name: str) -> Decimal:
         """Add up one of the portions' amounts, e.g. ``"planned"``."""
@@ -163,8 +174,11 @@ class PeriodResult:
     income: Decimal = ZERO
     #: From the period before, if the budget has ``carry``.
     carried: Decimal = ZERO
-    #: By "carry-forward" directives; negative if it's moved out.
+    #: By "carry-forward" directives; negative if it's moved out. This has what the
+    #: period before held, but not what this one does.
     moved: Decimal = ZERO
+    #: Taken out of funds, for the tiers.
+    returned: Decimal = ZERO
     tiers: list[TierResult] = field(default_factory=list)
     #: Spending that no line covers, by account.
     unbudgeted: dict[str, Decimal] = field(default_factory=dict)
@@ -195,6 +209,11 @@ class PeriodResult:
         return sum((line.actual for line in self.lines), ZERO) + sum(
             self.unbudgeted.values(), ZERO
         )
+
+    @property
+    def held(self) -> Decimal:
+        """What tiers kept for the next period."""
+        return sum((tier.held for tier in self.tiers), ZERO)
 
     @property
     def planned(self) -> Decimal:
@@ -561,10 +580,20 @@ class _Calculator:
     ) -> None:
         """Work out a fund's balance, once it has all of its money."""
         line = result.line
-        late = self.papers(line, period)[1]
+        early, late = self.papers(line, period)
+        result.transferred = sum(
+            (
+                paper.amount if paper.kind == "add" else -paper.amount
+                for paper in early + late
+                if paper.is_transfer
+            ),
+            ZERO,
+        )
         balance = self.early_balance(result, period) + result.funded
         result.closing = self.settle(balance, flows.spending.get(line.name, ()), late)
-        result.paper = result.closing - (result.opening + result.funded - result.actual)
+        result.paper = result.closing - (
+            result.opening + result.contributed - result.actual
+        )
         self.balances[line.name] = result.closing
         if line.type == "target":
             since = self.saving_since[line.name]
@@ -582,8 +611,31 @@ class _Calculator:
                     "only annual, target and savings lines do",
                 )
 
-    def period(self, start: datetime.date, carried: Decimal) -> PeriodResult:
-        """Work out one period."""
+    def held_from(self, period: PeriodResult, last_tier: int) -> int | None:
+        """The first tier whose money is for the next period, if any."""
+        numbers = []
+        for hold in self.budget.holds:
+            if period.start <= hold.date < period.end:
+                numbers.append(hold.tier)
+                if hold.tier > last_tier:
+                    self.error(
+                        hold.entry,
+                        f"there is no tier {hold.tier} in {period.label} to carry "
+                        "forward from",
+                    )
+        return min(numbers, default=None)
+
+    def period(
+        self, start: datetime.date, carried: Decimal, held: Decimal
+    ) -> PeriodResult:
+        """
+        Work out one period.
+
+        Args:
+            start: Its first day.
+            carried: What was left in the one before, if the budget has ``carry``.
+            held: What tiers in the one before kept for this one.
+        """
         budget = self.budget
         end = next_period(start, budget.cadence)
         period = PeriodResult(
@@ -620,17 +672,28 @@ class _Calculator:
             key=lambda item: (item[0], item[1].terms.order, item[1].terms.position)
         )
 
-        period.moved = sum(
-            (move.amount for move in budget.moves if start <= move.date < end), ZERO
+        moves = [move for move in budget.moves if start <= move.date < end]
+        period.moved = held + sum(
+            (move.amount for move in moves if not move.from_fund), ZERO
         )
-        flow = period.income + carried + period.moved
+        period.returned = sum((move.amount for move in moves if move.from_fund), ZERO)
+        flow = period.income + carried + period.moved + period.returned
         income = max(period.income, ZERO)
-        for number in sorted({number for number, _ in portions}):
+        numbers = sorted({number for number, _ in portions})
+        held_from = self.held_from(period, max(numbers, default=0))
+        for number in numbers:
             tier = TierResult(number, max(flow, ZERO), budget.funding(number, end))
             in_tier = [portion for at, portion in portions if at == number]
             first = [portion for portion in in_tier if not portion.terms.overflow]
             last = [portion for portion in in_tier if portion.terms.overflow]
             tier.portions = first + last
+            if held_from is not None and number >= held_from:
+                # its lines are budgeted nothing, though they may still have spending
+                tier.held = tier.inflow
+                flow -= tier.held
+                for portion in tier.portions:
+                    self.use(portion, number, period.is_open)
+                first = last = []
             for portion in first:
                 balance = self.early_balance(portion.result, period)
                 portion.planned = self.plan(
@@ -666,10 +729,11 @@ class _Calculator:
         """Work out every period up to today's."""
         result = BudgetResult(self.budget)
         start = first_period(self.budget)
-        carried = ZERO
+        carried = held = ZERO
         while start <= self.today:
-            period = self.period(start, carried)
+            period = self.period(start, carried, held)
             result.periods.append(period)
+            held = period.held
             if self.budget.carry:
                 carried = period.left
             start = period.end

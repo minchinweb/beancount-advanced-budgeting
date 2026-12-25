@@ -156,13 +156,15 @@ def _tier_stage(
 
 def stages(period: PeriodResult) -> list[Stage]:
     """Work out what goes in and comes out of each tier, starting with income."""
-    carried, moved = period.carried, period.moved
-    added = max(carried, ZERO) + max(moved, ZERO)
-    onward = max(period.income + carried + moved, ZERO)
+    carried, moved, returned = period.carried, period.moved, period.returned
+    forward = max(carried, ZERO) + max(moved, ZERO)
+    added = forward + returned
+    onward = max(period.income + carried + moved + returned, ZERO)
     arrives = max(period.income + added, ZERO)
     income = Stage("Income", INCOME, arrives=arrives, onward=onward)
     if added:
-        income.name = "Income, and carried forward"
+        extra = ["carried forward"] * bool(forward) + ["from funds"] * bool(returned)
+        income.name = f"Income, and {' and '.join(extra)}"
     taken = arrives - onward
     if carried < 0:
         owed = min(-carried, taken)
@@ -177,6 +179,8 @@ def stages(period: PeriodResult) -> list[Stage]:
         colour = TIER_COLOURS[index % len(TIER_COLOURS)]
         stage = _tier_stage(tier, colour, result[-1].onward, blocks)
         stage.onward = max(tier.outflow, ZERO)
+        if tier.held:
+            stage.pay("Kept for the next period", tier.held, LEFT, tier.held)
         result.append(stage)
 
     last = result[-1]

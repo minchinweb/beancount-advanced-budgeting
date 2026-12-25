@@ -10,7 +10,9 @@ Changelog
 - :feature:`-` Let several tiers pay for one line (``"share"``).
 - :feature:`-` Give a line whatever its tier has left (``overflow``).
 - :feature:`-` Budget a percentage of all your income, in any tier (``10% of income``).
-- :feature:`-` Carry an amount from one period to another (``"carry-forward"``).
+- :feature:`-` Carry an amount from one period to another (``"carry-forward"``), or
+  whatever reaches a tier.
+- :feature:`-` Move money between funds, or back to the tiers (``"transfer"``).
 - :feature:`-` Keep balances for annual accounts, target funds and long-term
   savings, and suggest what to contribute.
 - :feature:`-` Set a fund's target in another currency.

@@ -238,7 +238,13 @@ def fund_charts(periods: Sequence[PeriodResult]) -> list[FundCharts]:
         is_target = latest.line.type == "target"
         # what each one does to the balance; a refund is a withdrawal that goes up
         everything = [
-            Series("Deposits", GREEN, {i: f.funded for i, f in funds.items()}, "bars"),
+            # less than nothing, if more was transferred out
+            Series(
+                "Deposits",
+                GREEN,
+                {i: f.contributed for i, f in funds.items()},
+                "bars",
+            ),
             Series(
                 "Withdrawals", RED, {i: -f.actual for i, f in funds.items()}, "bars"
             ),

@@ -336,8 +336,10 @@
   <div><dt>{{ "Allowance" if budget.allowance is not none else "Income" }}</dt><dd>{{ money(period.income) }} {{ budget.currency }}</dd></div>
   {% if budget.carry %}<div><dt>Carried forward</dt><dd{% if period.carried < 0 %} class="bad"{% endif %}>{{ money(period.carried) }}</dd></div>{% endif %}
   {% if period.moved %}<div><dt>{{ "Carried in" if period.moved > 0 else "Kept for another period" }}</dt><dd>{{ money(period.moved|abs) }}</dd></div>{% endif %}
+  {% if period.returned %}<div><dt>From funds</dt><dd>{{ money(period.returned) }}</dd></div>{% endif %}
   <div><dt>Budgeted</dt><dd>{{ money(period.planned) }}</dd></div>
   <div><dt>Spent</dt><dd>{{ money(period.spent) }}</dd></div>
+  {% if period.held %}<div><dt>Kept for the next period</dt><dd>{{ money(period.held) }}</dd></div>{% endif %}
   <div><dt>{{ "Expected to be left" if period.is_open else "Left" }}</dt><dd{% if period.left < 0 %} class="bad"{% endif %}>{{ money(period.left) }}</dd></div>
 </dl>
 
@@ -378,6 +380,9 @@
   <tbody>
     {% for tier in period.tiers %}
     <tr class="flow"><td colspan="3">Tier {{ tier.number }}: money coming in{% if tier.funding == "proportional" %} <small>(shared in proportion)</small>{% endif %}</td><td class="num">{{ money(tier.inflow) }}</td><td colspan="3"></td></tr>
+    {% if tier.held %}
+    <tr><td colspan="3"><em>Kept for the next period</em></td>{{ cell(-tier.held) }}<td colspan="3"></td></tr>
+    {% endif %}
     {% for portion in tier.portions %}
     {% set result = portion.result %}
     <tr>
@@ -409,7 +414,7 @@
 <table class="budget-table">
   <thead>
     <tr>
-      <th>Fund</th><th>Opening ({{ budget.currency }})</th><th>Contributed</th><th>Spent</th><th title="Paper transactions">Paper</th><th>Balance</th>
+      <th>Fund</th><th>Opening ({{ budget.currency }})</th><th title="From the tiers, and any transfers. It's negative if more was transferred out.">Contributed</th><th>Spent</th><th title="Other paper transactions">Paper</th><th>Balance</th>
       <th title="For an annual account, the cost of a year">Target</th><th>Due</th><th title="To have enough in time">Suggested</th>
     </tr>
   </thead>
@@ -417,7 +422,7 @@
     {% for fund in period.funds %}
     <tr>
       <td>{{ fund.line.name }} <small>({{ fund.line.type }})</small></td>
-      {{ cell(fund.opening) }}{{ cell(fund.funded) }}{{ cell(fund.actual) }}{{ cell(fund.paper) }}
+      {{ cell(fund.opening) }}{{ cell(fund.contributed) }}{{ cell(fund.actual) }}{{ cell(fund.paper) }}
       <td class="num{{ " bad" if fund.closing < 0 }}">{{ money(fund.closing) }}</td>
       <td class="num">{% if fund.line.target %}{{ money(fund.line.target) }}{% endif %}{{ foreign(fund.line.foreign_target) }}</td>
       <td>{{ fund.line.due or "" }}{% if fund.line.type == "target" and fund.line.due and fund.line.due < period.start %} <small>(past)</small>{% endif %}</td>
