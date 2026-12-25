@@ -1,0 +1,71 @@
+; The budget for `example.beancount`, which includes this file.
+2026-01-01 custom "fava-extension" "minchin.beancount.advanced_budgeting.fava_ext"
+
+2026-01-01 custom "advanced-budget" "start"
+
+; Three of the funds below are kept in one savings account (`asset`).
+
+; Tier 1: what it takes to live
+2026-01-01 custom "advanced-budget" "line" "Rent"
+  tier: 1
+  amount: 1400.00 CAD
+  accounts: "Expenses:Rent"
+
+2026-01-01 custom "advanced-budget" "line" "Groceries"
+  tier: 1
+  amount: 600.00 CAD
+  accounts: "Expenses:Groceries"
+
+2026-01-01 custom "advanced-budget" "line" "House insurance"
+  tier: 1
+  type: "annual"
+  target: 1140.00 CAD
+  due: 2026-06-15
+  accounts: "Expenses:Insurance"
+  asset: "Assets:Savings"
+
+; Tier 2: worth having, when there's money
+2026-01-01 custom "advanced-budget" "line" "Christmas gifts"
+  tier: 2
+  type: "annual"
+  target: 600.00 CAD
+  accounts: "Expenses:Gifts"
+  asset: "Assets:Savings"
+
+2026-01-01 custom "advanced-budget" "line" "Fun"
+  tier: 2
+  amount: 50.00 CAD
+  percent: 10
+  accounts: "Expenses:Fun"
+
+2026-01-01 custom "advanced-budget" "line" "Vacation"
+  tier: 2
+  type: "target"
+  target: 1500.00 CAD
+  due: 2026-08-01
+  accounts: "Expenses:Travel"
+  asset: "Assets:Savings"
+
+; Tier 3: everything else
+2026-01-01 custom "advanced-budget" "line" "Long-term savings"
+  tier: 3
+  type: "savings"
+  percent: 100
+
+; Half of the insurance was already set aside when this budget began.
+2026-01-01 custom "advanced-budget" "add" "House insurance" 570.00 CAD
+
+; March only
+2026-03-01 custom "advanced-budget" "adjust" "Groceries"
+  amount: 750.00 CAD
+  comment: "Hosting Easter"
+
+; July onwards
+2026-07-01 custom "advanced-budget" "line" "Groceries"
+  amount: 625.00 CAD
+  comment: "Prices are up"
+
+2026-08-31 custom "advanced-budget" "clear" "Vacation"
+  comment: "The trip is over; the rest stays in chequing"
+
+2026-04-02 custom "advanced-budget" "note" "Slow month: one client paid late"

@@ -36,3 +36,302 @@ Budgets generally assume a monthly cadence, but weekly and annual budgets can
 also be set up.
 
 Included is a fava extension to provide worktables and pretty graphs.
+
+Setting Up
+----------
+
+.. code-block:: sh
+
+   pip install "minchin.beancount.advanced_budgeting[fava]"
+
+or, from a copy of this repository, ``pip install ".[fava]"``.
+
+Add this to your main ledger file:
+
+.. code-block:: beancount
+
+   plugin "minchin.beancount.advanced_budgeting"
+   include "budget.bean"
+
+and put your budget in ``budget.bean``:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "fava-extension" "minchin.beancount.advanced_budgeting.fava_ext"
+
+   2026-01-01 custom "advanced-budget" "start"
+
+   2026-01-01 custom "advanced-budget" "line" "Rent"
+     tier: 1
+     amount: 1400.00 CAD
+     accounts: "Expenses:Rent"
+
+   2026-01-01 custom "advanced-budget" "line" "Fun"
+     tier: 2
+     amount: 50.00 CAD
+     percent: 10
+     accounts: "Expenses:Fun, Expenses:Restaurants"
+
+The plugin only reports mistakes in the budget; it never changes your entries.
+The budget is on Fava's *Budget* page. There is a complete one to try in
+``examples/example.beancount``.
+
+(The directives are called ``"advanced-budget"`` because Fava already uses
+``"budget"`` for its own, simpler, budgets.)
+
+Directives
+----------
+
+Each is written ``DATE custom "advanced-budget"``, followed by:
+
+==============================  ==============================================
+Directive                       Meaning
+==============================  ==============================================
+``"start"``                     Begins the budget, and holds its settings
+``"tier" 2``                    Says how a tier shares out its money, from this
+                                period on
+``"line" "Name"``               Adds a line, or changes it from this period on
+``"adjust" "Name"``             Changes a line for this period only
+``"end" "Name"``                Removes a line from this period on
+``"add" "Name" 50.00 CAD``      Adds to a fund's balance, on paper
+``"reduce" "Name" 50.00 CAD``   Takes from a fund's balance, on paper
+``"clear" "Name"``              Sets a fund's balance to zero, on paper
+``"note" "Text"``               Shows a comment with this period
+==============================  ==============================================
+
+Any of them can also have a ``comment: "..."``, which is shown with that period.
+(For a ``"note"``, use ``line: "Name"`` to say which line it's about.)
+
+To change a line, write only the settings that change:
+
+.. code-block:: beancount
+
+   ; March only
+   2026-03-01 custom "advanced-budget" "adjust" "Groceries"
+     amount: 750.00 CAD
+     comment: "Hosting Easter"
+
+   ; July and onwards
+   2026-07-01 custom "advanced-budget" "line" "Groceries"
+     amount: 625.00 CAD
+
+A change applies to the whole period its date is in. To take a setting away,
+leave its value out (``amount:``).
+
+Lines
+-----
+
+=============  =============  ================================================
+Setting        Default        Meaning
+=============  =============  ================================================
+``type``       ``"expense"``  ``"expense"``, ``"annual"``, ``"target"`` or
+                              ``"savings"``
+``tier``       ``1``          Lower tiers are funded first
+``order``      ``0``          Within a tier, lower numbers are funded first,
+                              and then in the order they're written
+``amount``     none           A fixed amount each period
+``percent``    none           A percentage of the money reaching the top of the
+                              tier, added to ``amount``
+``accounts``   none           Where the money is spent. Separate them with
+                              commas; each includes everything beneath it, and
+                              ``*`` is a wildcard
+``target``     none           ``"annual"``: what a year costs. ``"target"``:
+                              how much to save up
+``due``        none           ``"annual"``: when the bill comes each year
+                              (otherwise, December 31). ``"target"``: when to
+                              reach the target
+``asset``      none           The account that should hold the money (see
+                              `Where the Money Is Kept`_)
+=============  =============  ================================================
+
+If an account fits two lines, the one that names it most closely gets it. To put
+a transaction or a posting in a different line, give it ``budget-line``:
+
+.. code-block:: beancount
+
+   2026-08-09 * "Restaurant at the lake"
+     budget-line: "Vacation"
+     Expenses:Restaurants   85.00 CAD
+     Assets:Chequing
+
+**Expense** lines start fresh each period. The other types are funds, and keep
+their balance:
+
+- **Annual**: the suggested contribution is what the year still has to cost, less
+  the balance, spread over the periods up to ``due``. For a single bill, set
+  ``due`` in the month that you'll pay, and it refills for the next year after that.
+  For spending spread through the year, such as gifts for birthdays and Christmas,
+  leave ``due`` out: ``target`` is then the total for the calendar year, and it
+  refills each January.
+- **Target**: takes contributions up to the target. The suggestion is what's
+  missing, spread over the periods up to ``due``, and zero once that has passed.
+  Without ``due``, there's no suggestion. It fills up once: what you've spent from
+  it counts as saved, so paying a deposit early doesn't make it save that money
+  again. To save for the same thing later, add a line with a new name, or ``"end"``
+  this one for at least one period.
+- **Savings**: takes its ``amount`` or ``percent``, without a limit.
+
+Annual and target lines contribute the suggestion, unless you give an ``amount``
+or ``percent``. A target line with none of these and no ``due`` takes all it can
+get.
+
+Contributions happen in the budget only; no transactions are made. If you list
+an account that you transfer savings to, the transfers count as spending, and the
+balance is what you still have to move.
+
+Where the Money Is Kept
+-----------------------
+
+To check that the money you've set aside is really there, give lines an ``asset``.
+Several can share an account, such as one savings account for all your goals:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "line" "Vacation"
+     type: "target"
+     target: 1500.00 CAD
+     asset: "Assets:Savings"
+
+   2026-01-01 custom "advanced-budget" "line" "New roof"
+     type: "savings"
+     amount: 100.00 CAD
+     asset: "Assets:Savings"
+
+The *Budget* page then compares what the account holds with what its lines have set
+aside. If it's *short*, that is how much to move there; *spare* money isn't set aside
+for anything. It shows this for the end of each period, or so far in the current one.
+
+- An account includes everything beneath it. If ``Assets:Savings:Car`` is another
+  line's ``asset``, that line's money counts towards ``Assets:Savings`` too.
+- An expense line only needs its money until the end of the period.
+- Lines from your other budgets count too, if they use the same account.
+- Being short isn't reported as an error in your ledger, as it's normal until you've
+  made the period's transfer.
+- An ``asset`` can't also be one of the line's ``accounts``, where moving money in
+  counts as spending it.
+
+Several Accounts in One Line
+----------------------------
+
+To budget one number for several accounts, list them all in one line. Its name is
+the heading:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "line" "Transportation"
+     tier: 1
+     amount: 400.00 CAD
+     accounts: "Expenses:Fuel, Expenses:Transit, Expenses:Car:Repairs"
+
+When a Tier Is Short
+--------------------
+
+If there isn't enough money for a whole tier, its lines are funded in order: each
+in full before the next. To give every line the same share of its plan instead,
+set the tier's ``funding``:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "tier" 2
+     funding: "proportional"
+
+If tier 2 needs 1000.00 and only 600.00 reaches it, each of its lines then gets
+60% of its plan. ``funding: "in-order"`` changes it back. Each tier has its own
+setting, and it makes no difference in periods with enough money.
+
+A line with a big plan gets a big share. In particular, a target line without an
+``amount``, ``percent`` or ``due`` asks for its whole target at once, so in a
+proportional tier it's better to give it one.
+
+A Whole Budget
+--------------
+
+These go under ``"start"``, and can't be changed later:
+
+==============  ========================  ====================================
+Setting         Default                   Meaning
+==============  ========================  ====================================
+``cadence``     ``"monthly"``             ``"weekly"`` (from Monday),
+                                          ``"monthly"`` or ``"annual"``
+``income``      ``"Income"``              Accounts that count as income
+``exclude``     none                      Income and expenses to ignore
+``allowance``   none                      Use this amount each period, instead
+                                          of income
+``carry``       ``FALSE``                 Move what's left, or overspent, to the
+                                          next period
+``currency``    first operating currency  Other currencies are converted to it
+==============  ========================  ====================================
+
+To budget with what's left after taxes, count them as (negative) income:
+``income: "Income, Expenses:Taxes"``.
+
+To have several budgets, name the others with ``budget`` on *all* their
+directives. Each is worked out separately, so give the extra ones an
+``allowance`` or they'll all spend the same income:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "start"
+     budget: "Pocket money"
+     cadence: "weekly"
+     allowance: 40.00 CAD
+     exclude: "Expenses"   ; don't list everything it doesn't cover
+
+   2026-01-01 custom "advanced-budget" "line" "Treats"
+     budget: "Pocket money"
+     percent: 100
+     accounts: "Expenses:Treats"
+
+How It's Worked Out
+-------------------
+
+For each period:
+
+1. The period's own income (plus what was carried) goes to the top of tier 1.
+2. The tier's lines are funded in order, each in full before the next, until the
+   money runs out; or in proportion (see `When a Tier Is Short`_).
+3. The true-up: what the tier *used* is taken off, and the rest goes to the next
+   tier. Expense lines use what was spent, and funds use what was contributed.
+4. Spending that no line covers comes off what's left at the end.
+
+- In the current period, an expense line uses what was funded or what was spent,
+  whichever is more, as you may not be done spending.
+- If a tier overspends, the next ones get nothing, and *Left* is negative.
+- Overspending a fund makes its balance negative, and doesn't affect the tiers.
+  For annual and target lines, the next suggestions make up for it.
+- With ``carry``, percentages apply to the carried money again.
+
+Paper transactions happen after the day's spending. On the first day of a period
+(or of the budget), they come before the contribution instead, to set an opening
+balance.
+
+The Budget Page
+---------------
+
+- Fava's time filter chooses which periods are in the history and the graphs, up
+  to 36 of them.
+- *Actual and Budget* puts the last 12 periods side by side, with how far each line
+  was from its budget in brackets, as in Fava's own reports. Hold the mouse over a
+  difference to see the budget. For funds, it compares what was put in.
+- *Try another income* shows how a different income would be spread over the
+  current period. Nothing is saved.
+
+Other Tools
+-----------
+
+``docs/prior-art.rst`` compares this with the other ways to budget in Beancount,
+Ledger and hledger.
+
+Working on This Package
+-----------------------
+
+.. code-block:: sh
+
+   uv sync
+   uv run invoke format
+   uv run invoke check
+   uv run fava examples/example.beancount
+
+``config.py`` reads the directives, ``periods.py`` handles dates, and
+``engine.py`` does the arithmetic. ``charts.py`` lays out the graphs, and
+``plugin.py`` and ``fava_ext.py`` connect it all to Beancount and Fava.

@@ -1,0 +1,274 @@
+; A made-up ledger for someone who is self-employed. Try it with:
+;   uv run bean-check examples/example.beancount
+;   uv run fava examples/example.beancount
+option "title" "Budget example"
+option "operating_currency" "CAD"
+
+plugin "minchin.beancount.advanced_budgeting"
+
+include "budget.bean"
+
+2025-01-01 open Assets:Chequing CAD
+2025-01-01 open Assets:Savings CAD
+2025-01-01 open Equity:Opening-Balances
+2025-01-01 open Income:Contracts
+2025-01-01 open Expenses:Rent
+2025-01-01 open Expenses:Groceries
+2025-01-01 open Expenses:Insurance
+2025-01-01 open Expenses:Fun
+2025-01-01 open Expenses:Travel
+2025-01-01 open Expenses:Gifts
+2025-01-01 open Expenses:Bank-Fees
+
+2025-12-31 * "Opening balance"
+  Assets:Chequing          2430.00 CAD
+  Assets:Savings            570.00 CAD
+  Equity:Opening-Balances
+
+2026-01-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-01-05 * "Client invoice"
+  Income:Contracts  -4200.00 CAD
+  Assets:Chequing
+
+2026-01-12 * "Groceries"
+  Expenses:Groceries  580.00 CAD
+  Assets:Chequing
+
+2026-01-18 * "A night out"
+  Expenses:Fun  150.00 CAD
+  Assets:Chequing
+
+2026-02-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-02-05 * "Client invoice"
+  Income:Contracts  -2600.00 CAD
+  Assets:Chequing
+
+2026-02-12 * "Groceries"
+  Expenses:Groceries  640.00 CAD
+  Assets:Chequing
+
+2026-02-18 * "A night out"
+  Expenses:Fun  40.00 CAD
+  Assets:Chequing
+
+2026-03-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-03-05 * "Client invoice"
+  Income:Contracts  -5100.00 CAD
+  Assets:Chequing
+
+2026-03-12 * "Groceries"
+  Expenses:Groceries  735.00 CAD
+  Assets:Chequing
+
+2026-03-18 * "A night out"
+  Expenses:Fun  260.00 CAD
+  Assets:Chequing
+
+2026-04-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-04-05 * "Client invoice"
+  Income:Contracts  -1900.00 CAD
+  Assets:Chequing
+
+2026-04-12 * "Groceries"
+  Expenses:Groceries  560.00 CAD
+  Assets:Chequing
+
+2026-05-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-05-05 * "Client invoice"
+  Income:Contracts  -3800.00 CAD
+  Assets:Chequing
+
+2026-05-12 * "Groceries"
+  Expenses:Groceries  610.00 CAD
+  Assets:Chequing
+
+2026-05-18 * "A night out"
+  Expenses:Fun  120.00 CAD
+  Assets:Chequing
+
+2026-06-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-06-05 * "Client invoice"
+  Income:Contracts  -4600.00 CAD
+  Assets:Chequing
+
+2026-06-12 * "Groceries"
+  Expenses:Groceries  655.00 CAD
+  Assets:Chequing
+
+2026-06-18 * "A night out"
+  Expenses:Fun  210.00 CAD
+  Assets:Chequing
+
+2026-06-15 * "House insurance"
+  Expenses:Insurance  1140.00 CAD
+  Assets:Savings
+
+2026-07-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-07-05 * "Client invoice"
+  Income:Contracts  -3300.00 CAD
+  Assets:Chequing
+
+2026-07-12 * "Groceries"
+  Expenses:Groceries  590.00 CAD
+  Assets:Chequing
+
+2026-07-18 * "A night out"
+  Expenses:Fun  90.00 CAD
+  Assets:Chequing
+
+2026-08-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-08-05 * "Client invoice"
+  Income:Contracts  -2900.00 CAD
+  Assets:Chequing
+
+2026-08-12 * "Groceries"
+  Expenses:Groceries  620.00 CAD
+  Assets:Chequing
+
+2026-08-18 * "A night out"
+  Expenses:Fun  60.00 CAD
+  Assets:Chequing
+
+; not in Expenses:Travel, but it still comes out of the vacation fund
+2026-08-09 * "Restaurant at the lake"
+  budget-line: "Vacation"
+  Expenses:Fun  85.00 CAD
+  Assets:Chequing
+
+2026-08-10 * "Cottage"
+  Expenses:Travel  900.00 CAD
+  Assets:Savings
+
+2026-09-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-09-05 * "Client invoice"
+  Income:Contracts  -5400.00 CAD
+  Assets:Chequing
+
+2026-09-12 * "Groceries"
+  Expenses:Groceries  600.00 CAD
+  Assets:Chequing
+
+2026-09-18 * "A night out"
+  Expenses:Fun  310.00 CAD
+  Assets:Chequing
+
+2026-10-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-10-05 * "Client invoice"
+  Income:Contracts  -3900.00 CAD
+  Assets:Chequing
+
+2026-10-12 * "Groceries"
+  Expenses:Groceries  680.00 CAD
+  Assets:Chequing
+
+2026-10-18 * "A night out"
+  Expenses:Fun  140.00 CAD
+  Assets:Chequing
+
+2026-10-02 * "Bank fee"
+  Expenses:Bank-Fees  15.00 CAD
+  Assets:Chequing
+
+2026-11-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-11-05 * "Client invoice"
+  Income:Contracts  -3100.00 CAD
+  Assets:Chequing
+
+2026-11-12 * "Groceries"
+  Expenses:Groceries  615.00 CAD
+  Assets:Chequing
+
+2026-11-18 * "A night out"
+  Expenses:Fun  75.00 CAD
+  Assets:Chequing
+
+2026-12-01 * "Rent"
+  Expenses:Rent  1400.00 CAD
+  Assets:Chequing
+
+2026-12-05 * "Client invoice"
+  Income:Contracts  -4400.00 CAD
+  Assets:Chequing
+
+2026-12-12 * "Groceries"
+  Expenses:Groceries  790.00 CAD
+  Assets:Chequing
+
+2026-12-18 * "A night out"
+  Expenses:Fun  180.00 CAD
+  Assets:Chequing
+
+2026-12-10 * "Christmas gifts"
+  Expenses:Gifts  560.00 CAD
+  Assets:Savings
+
+; Setting money aside for the funds. November and December are still to do, so
+; the budget page says that the savings account is short.
+2026-01-25 * "To savings"
+  Assets:Savings  332.50 CAD
+  Assets:Chequing
+
+2026-02-25 * "To savings"
+  Assets:Savings  332.50 CAD
+  Assets:Chequing
+
+2026-03-25 * "To savings"
+  Assets:Savings  332.50 CAD
+  Assets:Chequing
+
+2026-05-25 * "To savings"
+  Assets:Savings  433.13 CAD
+  Assets:Chequing
+
+2026-06-25 * "To savings"
+  Assets:Savings  433.12 CAD
+  Assets:Chequing
+
+2026-07-25 * "To savings"
+  Assets:Savings  385.63 CAD
+  Assets:Chequing
+
+2026-08-25 * "To savings"
+  Assets:Savings  385.62 CAD
+  Assets:Chequing
+
+2026-10-25 * "To savings"
+  Assets:Savings  151.25 CAD
+  Assets:Chequing
+
+2026-09-25 * "Back from savings: the rest of the vacation fund, less this month's"
+  Assets:Savings  -448.75 CAD
+  Assets:Chequing

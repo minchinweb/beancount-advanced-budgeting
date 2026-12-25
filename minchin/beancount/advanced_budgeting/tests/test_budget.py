@@ -1,0 +1,693 @@
+# Copyright (c) 2026 William Minchin
+from __future__ import annotations
+
+import datetime
+from decimal import Decimal
+from pathlib import Path
+import re
+
+from beancount import loader
+import pytest
+
+from minchin.beancount.advanced_budgeting.charts import charts, tick_values
+from minchin.beancount.advanced_budgeting.config import match_depth
+from minchin.beancount.advanced_budgeting.engine import (
+    LineResult,
+    PeriodResult,
+    Result,
+    compute,
+    share_out,
+)
+from minchin.beancount.advanced_budgeting.fava_ext import parse_income
+from minchin.beancount.advanced_budgeting.periods import (
+    next_period,
+    period_start,
+    periods_through,
+    yearly_cycle,
+)
+
+D = Decimal
+date = datetime.date
+#: Every period before this one is finished.
+TODAY = date(2026, 4, 10)
+
+ACCOUNTS = """
+option "operating_currency" "CAD"
+2020-01-01 open Assets:Bank
+2020-01-01 open Assets:Savings
+2020-01-01 open Assets:Savings:Car
+2020-01-01 open Income:Work
+2020-01-01 open Income:Gifts
+2020-01-01 open Expenses:Taxes
+2020-01-01 open Expenses:Rent
+2020-01-01 open Expenses:Food
+2020-01-01 open Expenses:Food:Out
+2020-01-01 open Expenses:Fun
+2020-01-01 open Expenses:Bills
+"""
+START = '2026-01-01 custom "advanced-budget" "start"\n'
+
+
+def line(name: str, *settings: str, on: str = "2026-01-01", kind: str = "line") -> str:
+    head = f'{on} custom "advanced-budget" "{kind}" "{name}"\n'
+    return head + "".join(f"  {setting}\n" for setting in settings)
+
+
+def paper(on: str, kind: str, name: str, amount: str = "") -> str:
+    return f'{on} custom "advanced-budget" "{kind}" "{name}" {amount}\n'
+
+
+def move(on: str, account: str, amount: str, *meta: str) -> str:
+    lines = "".join(f"  {item}\n" for item in meta)
+    return f'{on} * "Test"\n{lines}  {account}  {amount} CAD\n  Assets:Bank\n'
+
+
+def earn(on: str, amount: str) -> str:
+    return move(on, "Income:Work", f"-{amount}")
+
+
+RENT = line("Rent", "amount: 1000 CAD", 'accounts: "Expenses:Rent"')
+FUN = line("Fun", "tier: 2", "percent: 10", 'accounts: "Expenses:Fun"')
+REST = line("Rest", "tier: 3", 'type: "savings"', "percent: 100")
+BILLS = ('type: "annual"', "target: 1200 CAD", 'accounts: "Expenses:Bills"')
+
+
+def run(text: str, today: date = TODAY, expected: Decimal | None = None) -> Result:
+    entries, errors, options = loader.load_string(ACCOUNTS + text)
+    assert not errors
+    return compute(entries, options, today=today, expected_income=expected)
+
+
+def periods(text: str, today: date = TODAY) -> list[PeriodResult]:
+    result = run(START + text, today)
+    assert not result.errors
+    return result.budgets[0].periods
+
+
+def find(period: PeriodResult, name: str) -> LineResult:
+    return next(item for item in period.lines if item.line.name == name)
+
+
+def errors(text: str) -> str:
+    result = run(text)
+    return "\n".join(error.message for error in result.errors)
+
+
+# Periods
+
+
+def test_period_bounds() -> None:
+    assert period_start(date(2026, 1, 1), "weekly") == date(2025, 12, 29)
+    assert next_period(date(2026, 12, 1), "monthly") == date(2027, 1, 1)
+    assert next_period(date(2026, 1, 1), "annual") == date(2027, 1, 1)
+    assert periods_through(date(2026, 1, 1), date(2026, 6, 15), "monthly") == 6
+
+
+def test_yearly_cycle() -> None:
+    due = date(2024, 6, 15)
+    june, july = date(2026, 6, 1), date(2026, 7, 1)
+    assert yearly_cycle(due, june, "monthly") == (date(2025, 7, 1), date(2026, 6, 15))
+    assert yearly_cycle(due, july, "monthly") == (july, date(2027, 6, 15))
+    assert yearly_cycle(None, june, "monthly") == (
+        date(2026, 1, 1),
+        date(2026, 12, 31),
+    )
+    leap = yearly_cycle(date(2024, 2, 29), date(2026, 1, 1), "monthly")
+    assert leap[1] == date(2026, 2, 28)
+
+
+def test_match_depth() -> None:
+    assert match_depth("Expenses:Food:Out", ["Expenses", "Expenses:Food"]) == 2
+    assert match_depth("Expenses:Foodie", ["Expenses:Food"]) == 0
+    assert match_depth("Expenses:Kids:Gifts", ["Expenses:*:Gifts"]) == 3
+
+
+# Tiers
+
+
+def test_income_flows_down_the_tiers() -> None:
+    month = periods(
+        RENT
+        + FUN
+        + REST
+        + earn("2026-01-05", "3000")
+        + move("2026-01-02", "Expenses:Rent", "1000")
+    )[0]
+    assert [tier.inflow for tier in month.tiers] == [3000, 2000, 2000]
+    assert find(month, "Fun").funded == 200
+    # nothing was spent on fun, so the true-up passes that on
+    assert find(month, "Rest").funded == 2000
+    assert month.left == 0
+
+
+@pytest.mark.parametrize(("spent", "reaches"), [("900", 2100), ("1300", 1700)])
+def test_true_up(spent: str, reaches: int) -> None:
+    text = RENT + FUN + earn("2026-01-05", "3000")
+    month = periods(text + move("2026-01-02", "Expenses:Rent", spent))[0]
+    assert month.tiers[1].inflow == reaches
+    assert find(month, "Fun").planned == D(reaches) / 10
+
+
+def test_open_period_expects_the_rest_to_be_spent() -> None:
+    text = RENT + FUN + earn("2026-01-05", "3000")
+    today = date(2026, 1, 10)
+    under = periods(text + move("2026-01-02", "Expenses:Rent", "200"), today)[0]
+    assert under.is_open
+    assert under.tiers[1].inflow == 2000
+    over = periods(text + move("2026-01-02", "Expenses:Rent", "1300"), today)[0]
+    assert over.tiers[1].inflow == 1700
+
+
+def test_lines_are_funded_in_order() -> None:
+    food = line("Food", "amount: 500 CAD", 'accounts: "Expenses:Food"')
+    first = line("Fun", "order: -1", "amount: 400 CAD", 'accounts: "Expenses:Fun"')
+    month = periods(RENT + food + first + earn("2026-01-05", "1500"))[0]
+    funded = [(item.line.name, item.funded, item.short) for item in month.lines]
+    assert funded == [("Fun", 400, 0), ("Rent", 1000, 0), ("Food", 100, 400)]
+
+
+def tier(number: str, funding: str, on: str = "2026-01-01") -> str:
+    head = f'{on} custom "advanced-budget" "tier" {number}\n'
+    return f'{head}  funding: "{funding}"\n'
+
+
+def test_share_out() -> None:
+    thirds = [D(100)] * 3
+    assert share_out(thirds, D(100), "in-order") == [100, 0, 0]
+    shares = share_out(thirds, D(100), "proportional")
+    assert sorted(shares) == [D("33.33"), D("33.33"), D("33.34")]
+    assert share_out(thirds, D(500), "proportional") == thirds
+    assert share_out(thirds, D(0), "proportional") == [0, 0, 0]
+    assert share_out([D(0), D(0)], D(0), "proportional") == [0, 0]
+
+
+def test_proportional_tier() -> None:
+    """A short tier gives each line the same share of its plan, funds too."""
+    text = (
+        tier("1", "proportional")
+        + RENT
+        + line("Food", "amount: 500 CAD", 'accounts: "Expenses:Food"')
+        + line("Car", 'type: "target"', "target: 500 CAD")
+        + FUN
+        + earn("2026-01-05", "1000")
+        + earn("2026-02-05", "4000")
+    )
+    january, february = periods(text)[:2]
+    funded = [find(january, name).funded for name in ("Rent", "Food", "Car")]
+    assert funded == [500, 250, 250]
+    assert find(january, "Car").closing == 250
+    # with enough money, it makes no difference
+    funded = [find(february, name).funded for name in ("Rent", "Food", "Car")]
+    assert funded == [1000, 500, 250]
+
+
+def test_funding_is_per_tier_and_can_change() -> None:
+    food = line("Food", "amount: 1000 CAD", 'accounts: "Expenses:Food"')
+    text = RENT + food + FUN + tier("2", "proportional")
+    text += tier("1", "proportional", on="2026-02-01")
+    text += tier("1", "in-order", on="2026-03-15")
+    text += "".join(earn(f"2026-0{month}-05", "500") for month in (1, 2, 3))
+    funded = [find(month, "Food").funded for month in periods(text)[:3]]
+    assert funded == [0, 250, 0]
+
+
+def test_amount_and_percent_together() -> None:
+    both = line("Fun", "amount: 50", "percent: 10", 'accounts: "Expenses:Fun"')
+    assert find(periods(both + earn("2026-01-05", "1000"))[0], "Fun").planned == 150
+
+
+def test_overspending_gives_nothing_to_later_tiers() -> None:
+    text = RENT + FUN + earn("2026-01-05", "1000")
+    month = periods(text + move("2026-01-02", "Expenses:Rent", "1100"))[0]
+    assert month.tiers[1].inflow == 0
+    assert month.left == -100
+
+
+def test_unbudgeted_spending_comes_off_whats_left() -> None:
+    text = RENT + earn("2026-01-05", "3000") + move("2026-01-02", "Expenses:Fun", "30")
+    month = periods(text)[0]
+    assert month.unbudgeted == {"Expenses:Fun": 30}
+    assert month.left == 2970
+    assert month.spent == 30
+
+
+def test_carry() -> None:
+    text = RENT + earn("2026-01-05", "3000")
+    assert periods(text)[1].tiers[0].inflow == 0
+    result = run(START + "  carry: TRUE\n" + text)
+    assert result.budgets[0].periods[1].tiers[0].inflow == 3000
+
+
+def test_closest_account_wins() -> None:
+    food = line("Food", "amount: 500 CAD", 'accounts: "Expenses:Food"')
+    out = line("Out", "amount: 50 CAD", 'accounts: "Expenses:Food:Out"')
+    month = periods(food + out + move("2026-01-02", "Expenses:Food:Out", "20"))[0]
+    assert (find(month, "Food").actual, find(month, "Out").actual) == (0, 20)
+
+
+def test_budget_line_metadata() -> None:
+    text = RENT + FUN
+    text += move("2026-01-02", "Expenses:Food", "20", 'budget-line: "Fun"')
+    text += (
+        '2026-01-03 * "Split"\n  Expenses:Food  7 CAD\n    budget-line: "Fun"\n'
+        "  Expenses:Food  5 CAD\n  Assets:Bank\n"
+    )
+    month = periods(text)[0]
+    assert find(month, "Fun").actual == 27
+    assert month.unbudgeted == {"Expenses:Food": 5}
+
+
+def test_income_settings() -> None:
+    pay = """
+2026-01-31 * "Pay"
+  Income:Work     -1000 CAD
+  Expenses:Taxes    200 CAD
+  Income:Gifts      -50 CAD
+  Assets:Bank
+"""
+    settings = '  income: "Income, Expenses:Taxes"\n  exclude: "Income:Gifts"\n'
+    month = run(START + settings + RENT + pay).budgets[0].periods[0]
+    assert month.income == 800
+    assert not month.unbudgeted
+
+
+def test_other_currencies() -> None:
+    text = '2026-01-02 price USD 1.50 CAD\n2026-01-03 * "Trip"\n'
+    text += "  Expenses:Fun  10 USD\n  Assets:Bank\n"
+    assert find(periods(FUN + text)[0], "Fun").actual == 15
+    unpriced = START + FUN + text.replace("USD 1.50", "EUR 1.50")
+    assert errors(unpriced).count("no price to convert USD") == 1
+
+
+# Changes over time
+
+
+def test_changes_and_adjustments() -> None:
+    text = (
+        RENT
+        + line("Rent", "amount: 1500 CAD", on="2026-02-15", kind="adjust")
+        + line("Rent", "amount: 1100 CAD", on="2026-03-01")
+        + line("Rent", on="2026-04-01", kind="end")
+    )
+    months = periods(text)
+    assert [find(month, "Rent").planned for month in months[:3]] == [1000, 1500, 1100]
+    assert not months[3].lines
+
+
+def test_notes() -> None:
+    text = (
+        RENT
+        + paper("2026-02-03", "note", "Slow month")
+        + line("Rent", 'comment: "Goes up"', on="2026-02-01", kind="adjust")
+    )
+    months = periods(text)
+    assert not months[0].notes
+    assert [(note.text, note.line) for note in months[1].notes] == [
+        ("Goes up", "Rent"),
+        ("Slow month", None),
+    ]
+
+
+# Funds
+
+
+def test_annual_account_balances_at_zero() -> None:
+    text = line("Bills", *BILLS)
+    text += "".join(earn(f"2026-{month:02}-01", "500") for month in range(1, 13))
+    text += move("2026-05-10", "Expenses:Bills", "700")
+    text += move("2026-11-10", "Expenses:Bills", "500")
+    funds = [find(month, "Bills") for month in periods(text, date(2027, 1, 1))]
+    assert [fund.funded for fund in funds[:12]] == [100] * 12
+    assert funds[11].closing == 0
+    assert funds[12].suggested == 100
+
+
+def test_annual_account_catches_up() -> None:
+    """A month without income is made up over the rest of the year."""
+    text = line("Bills", *BILLS) + earn("2026-01-01", "500")
+    assert find(periods(text)[2], "Bills").suggested == 110  # 1100 over 10 months
+
+
+def test_annual_account_with_due_date() -> None:
+    text = line("Bills", *BILLS, "due: 2020-03-15") + earn("2026-01-01", "500")
+    months = periods(text)
+    assert find(months[0], "Bills").suggested == 400
+    assert find(months[2], "Bills").suggested == 800
+    # March is over, so April starts on the next year's bill. The shortfall
+    # isn't made up, as the bill was never paid.
+    assert find(months[3], "Bills").suggested == D("66.67")
+
+
+def test_annual_account_counts_bills_already_paid() -> None:
+    text = move("2026-02-01", "Expenses:Bills", "1200")
+    text += '2026-03-01 custom "advanced-budget" "start"\n'
+    text += line("Bills", *BILLS, on="2026-03-01")
+    assert find(run(text).budgets[0].periods[0], "Bills").suggested == 0
+
+
+def test_target_fund() -> None:
+    trip = ('type: "target"', "target: 300 CAD", "due: 2026-03-15")
+    text = line("Trip", *trip)
+    text += "".join(earn(f"2026-0{month}-01", "500") for month in range(1, 5))
+    funds = [find(month, "Trip") for month in periods(text)]
+    assert [fund.funded for fund in funds] == [100, 100, 100, 0]
+    assert funds[-1].closing == 300
+
+
+def test_target_fund_stops_at_the_target() -> None:
+    text = line("Car", 'type: "target"', "target: 700 CAD", "amount: 400 CAD")
+    text += earn("2026-01-01", "500") + earn("2026-02-01", "500")
+    assert [find(month, "Car").funded for month in periods(text)[:2]] == [400, 300]
+
+
+def test_target_fund_is_saved_up_once() -> None:
+    """What a target fund has paid for isn't saved up again."""
+    trip = ('type: "target"', "target: 1200 CAD", 'accounts: "Expenses:Fun"')
+    text = line("Trip", *trip, "due: 2026-12-31")
+    text += "".join(earn(f"2026-{month:02}-01", "500") for month in range(1, 13))
+    text += move("2026-03-20", "Expenses:Fun", "150")
+    funds = [find(month, "Trip") for month in periods(text, date(2026, 12, 31))]
+    assert {fund.funded for fund in funds} == {100}
+    assert (funds[-1].closing, funds[-1].saved) == (1050, 1200)
+
+    # with an amount instead of a date, it stops in the same place
+    text = text.replace("due: 2026-12-31", "amount: 500 CAD")
+    funds = [find(month, "Trip") for month in periods(text)]
+    assert [fund.funded for fund in funds] == [500, 500, 200, 0]
+
+
+def test_target_fund_makes_up_for_overspending() -> None:
+    trip = ('type: "target"', "target: 300 CAD", "amount: 300 CAD")
+    text = line("Trip", *trip, 'accounts: "Expenses:Fun"')
+    text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
+    text += move("2026-01-20", "Expenses:Fun", "350")
+    funds = [find(month, "Trip") for month in periods(text)[:3]]
+    assert [fund.funded for fund in funds] == [300, 50, 0]
+    assert funds[-1].closing == 0
+
+
+def test_target_fund_starts_again_after_it_ends() -> None:
+    trip = ('type: "target"', "target: 300 CAD", "amount: 300 CAD")
+    trip += ('accounts: "Expenses:Fun"',)
+    text = line("Trip", *trip) + line("Trip", on="2026-02-01", kind="end")
+    text += line("Trip", *trip, on="2026-03-01")
+    text += earn("2026-01-01", "500") + earn("2026-03-01", "500")
+    text += move("2026-01-20", "Expenses:Fun", "300")
+    january, _, march = periods(text)[:3]
+    assert (find(january, "Trip").funded, find(march, "Trip").funded) == (300, 300)
+
+
+def test_annual_account_refills_each_year() -> None:
+    text = line("Bills", *BILLS, "due: 2026-02-15")
+    text += "".join(earn(f"2026-0{month}-01", "5000") for month in (1, 2, 3))
+    text += move("2026-02-15", "Expenses:Bills", "1200")
+    funds = [find(month, "Bills").funded for month in periods(text)[:3]]
+    assert funds == [600, 600, 100]
+
+
+def test_annual_account_without_a_due_date() -> None:
+    """Gifts, for birthdays and Christmas: spending any time, refilled in January."""
+    gifts = ('type: "annual"', "target: 600 CAD", 'accounts: "Expenses:Fun"')
+    text = line("Gifts", *gifts)
+    text += "".join(earn(f"2026-{month:02}-01", "500") for month in range(1, 13))
+    text += earn("2027-01-01", "500")
+    for day, amount in (("02-10", "80"), ("07-10", "120"), ("12-15", "340")):
+        text += move(f"2026-{day}", "Expenses:Fun", amount)
+    *year, january = [find(p, "Gifts") for p in periods(text, date(2027, 1, 5))]
+    # birthdays don't change what each month puts in
+    assert {fund.funded for fund in year} == {50}
+    assert year[-1].closing == 60
+    # what wasn't spent counts towards the next year
+    assert january.funded == 45
+
+
+# Where the money is
+
+SAVINGS = 'asset: "Assets:Savings"'
+
+
+def test_funds_can_share_an_account() -> None:
+    text = (
+        line("Trip", 'type: "target"', "target: 900 CAD", "amount: 100 CAD", SAVINGS)
+        + line(
+            "Car", 'type: "savings"', "amount: 50 CAD", 'asset: "Assets:Savings:Car"'
+        )
+        + line("Rainy day", 'type: "savings"', "amount: 25 CAD")
+        + earn("2026-01-01", "1000")
+        + earn("2026-02-01", "1000")
+        + move("2026-01-15", "Assets:Savings", "120")
+        + move("2026-01-15", "Assets:Savings:Car", "50")
+        + move("2026-02-15", "Assets:Savings", "100")
+    )
+    january, february = periods(text)[:2]
+    savings, car = january.holdings
+    # the one above includes the one beneath, in what it has and in what it needs
+    assert savings.account == "Assets:Savings"
+    assert savings.lines == {"Trip": 100, "Car": 50}
+    assert (savings.balance, savings.wanted, savings.spare) == (170, 150, 20)
+    assert (car.balance, car.wanted, car.spare) == (50, 50, 0)
+    assert [holding.spare for holding in february.holdings] == [-30, -50]
+
+
+def test_expense_lines_hold_what_is_still_to_be_spent() -> None:
+    text = line("Food", "amount: 300 CAD", 'accounts: "Expenses:Food"', SAVINGS)
+    text += earn("2026-03-01", "1000") + earn("2026-04-01", "1000")
+    text += move("2026-04-05", "Expenses:Food", "80")
+    march, april = periods(text)[2:]
+    assert (march.holdings[0].wanted, april.holdings[0].wanted) == (0, 220)
+
+
+def test_budgets_can_share_an_account() -> None:
+    trip = ('type: "savings"', "amount: 100 CAD", SAVINGS)
+    text = START + line("Trip", *trip) + earn("2026-01-01", "1000")
+    text += '2026-01-05 custom "advanced-budget" "start"\n  budget: "Other"\n'
+    text += '  cadence: "weekly"\n  allowance: 10 CAD\n'
+    text += line("Fun", *trip, 'budget: "Other"', on="2026-01-05")
+    january = run(text).budgets[0].periods[0]
+    # three whole weeks from the 5th; the one that ends in February isn't over
+    assert january.holdings[0].lines == {"Trip": 100, "Fun (Other)": 30}
+
+
+def test_holdings_in_other_currencies() -> None:
+    text = line("Trip", 'type: "savings"', "amount: 100 CAD", SAVINGS)
+    text += '2026-01-02 * "US"\n  Assets:Savings  50 USD @ 1.40 CAD\n  Assets:Bank\n'
+    result = run(START + text)
+    assert "no price to convert USD to CAD" in result.errors[0].message
+    text += "2026-01-31 price USD 1.50 CAD\n"
+    assert periods(text)[0].holdings[0].balance == 75
+
+
+def test_target_fund_without_a_plan_takes_what_it_can() -> None:
+    text = line("Car", 'type: "target"', "target: 700 CAD") + earn("2026-01-01", "500")
+    fund = find(periods(text)[0], "Car")
+    assert (fund.funded, fund.suggested) == (500, None)
+
+
+def test_savings_grow() -> None:
+    text = line("Rest", 'type: "savings"', "percent: 50")
+    text += earn("2026-01-01", "500") + earn("2026-02-01", "300")
+    assert [find(month, "Rest").closing for month in periods(text)[:2]] == [250, 400]
+
+
+def test_paper_transactions() -> None:
+    text = (
+        line("Bills", *BILLS)
+        + earn("2026-01-05", "500")
+        + paper("2026-01-01", "add", "Bills", "600 CAD")
+        + paper("2026-02-10", "reduce", "Bills", "50 CAD")
+        + paper("2026-03-31", "clear", "Bills")
+        + move("2026-03-31", "Expenses:Bills", "10")
+    )
+    funds = [find(month, "Bills") for month in periods(text)]
+    # an opening balance lowers what is suggested
+    assert (funds[0].suggested, funds[0].paper, funds[0].closing) == (50, 600, 650)
+    assert (funds[1].paper, funds[1].closing) == (-50, 600)
+    assert (funds[2].paper, funds[2].closing) == (-590, 0)
+
+
+def test_clear_on_the_first_day_keeps_the_contribution() -> None:
+    text = (
+        REST
+        + earn("2026-01-05", "500")
+        + earn("2026-02-05", "200")
+        + paper("2026-02-01", "clear", "Rest")
+    )
+    assert find(periods(text)[1], "Rest").closing == 200
+
+
+# Cadence
+
+
+def test_weekly_and_annual_budgets_beside_a_monthly_one() -> None:
+    text = START + RENT
+    for name, cadence in (("Pocket", "weekly"), ("Year", "annual")):
+        text += START + f'  budget: "{name}"\n  cadence: "{cadence}"\n'
+        text += "  allowance: 40 CAD\n"
+        text += line(
+            "Fun", f'budget: "{name}"', "amount: 40", 'accounts: "Expenses:Fun"'
+        )
+    result = run(text + move("2026-01-06", "Expenses:Fun", "25"), date(2026, 1, 12))
+    assert not result.errors
+    main, pocket, year = result.budgets
+    assert [item.label for item in main.periods] == ["2026-01"]
+    assert [item.label for item in pocket.periods] == [
+        "Week of 2025-12-29",
+        "Week of 2026-01-05",
+        "Week of 2026-01-12",
+    ]
+    assert [find(week, "Fun").actual for week in pocket.periods] == [0, 25, 0]
+    assert year.periods[0].income == 40
+
+
+def test_expected_income_only_changes_the_open_period() -> None:
+    result = run(START + RENT + earn("2026-03-05", "3000"), expected=D(900))
+    incomes = [period.income for period in result.budgets[0].periods]
+    assert incomes == [0, 0, 3000, 900]
+    assert find(result.budgets[0].periods[-1], "Rent").funded == 900
+
+
+# Mistakes
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (RENT, "no \"start\" for the budget 'Budget'"),
+        (START + START, "already started"),
+        (START + '2026-01-01 custom "advanced-budget" "lines" "X"\n', "expected one"),
+        (START + '2026-01-01 custom "advanced-budget" "line"\n', "a line's name"),
+        (START + line("X", 'accounts: "Expenses:Fun"'), "needs an 'amount'"),
+        (START + line("X", "amount: 5"), "needs 'accounts'"),
+        (START + line("X", "amount: 5", 'accounts: "Expenses:Fnu"'), "no account"),
+        (START + line("X", 'asset: "Assets:Svings"'), "no account 'Assets:Svings'"),
+        (
+            START + line("X", "amount: 5", 'accounts: "Assets:Savings"', SAVINGS),
+            "can't be one of its 'accounts'",
+        ),
+        (START + line("X", "ammount: 5"), "unknown setting 'ammount'"),
+        (START + line("X", "amount: 5 USD"), "must be in CAD"),
+        (START + line("X", "tier: 1.5"), "'tier' must be"),
+        (START + line("X", 'type: "yearly"'), "'type' must be"),
+        (START + line("X", 'type: "target"'), "needs a 'target'"),
+        (START + line("X", "amount: 5", kind="adjust"), "no line 'X' yet"),
+        (START + line("Rent", on="2025-01-01"), "before the budget starts"),
+        (START + tier('"1"', "proportional"), "the tier's number"),
+        (START + tier("1.5", "proportional"), "'tier' must be"),
+        (START + tier("1", "fair"), "'funding' must be"),
+        (START + RENT + paper("2026-01-01", "clear", "Rnet"), "no line 'Rnet'"),
+        (START + RENT + paper("2026-01-01", "clear", "Rent"), "no balance to change"),
+        (START + RENT + paper("2026-01-01", "add", "Rent"), "a line's name and an"),
+        (
+            START + RENT + move("2026-01-02", "Expenses:Fun", "5", 'budget-line: "X"'),
+            "no line 'X'",
+        ),
+        (
+            START
+            + RENT
+            + line("Rent 2", "amount: 5", 'accounts: "Expenses:Rent"')
+            + move("2026-01-02", "Expenses:Rent", "5"),
+            "in more than one line: Rent, Rent 2",
+        ),
+    ],
+)
+def test_mistakes(text: str, message: str) -> None:
+    assert message in errors(text)
+
+
+def test_order_of_a_days_directives_doesnt_matter() -> None:
+    """Beancount sorts a day by line number, even across included files."""
+    opening = paper("2026-01-01", "add", "Rest", "5 CAD")
+    result = run(opening + REST + START)
+    assert not result.errors
+    assert find(result.budgets[0].periods[0], "Rest").closing == 5
+
+
+def test_plugin_reports_mistakes() -> None:
+    plugin = 'plugin "minchin.beancount.advanced_budgeting"\n'
+    _, found, _ = loader.load_string(plugin + ACCOUNTS + START + RENT)
+    assert not found
+    _, found, _ = loader.load_string(plugin + ACCOUNTS + RENT)
+    assert ["start" in error.message for error in found] == [True]
+
+
+# The Fava page
+
+
+def test_tick_values() -> None:
+    assert tick_values(D(-60), D(400)) == [-200, 0, 200, 400]
+    assert tick_values(D(0), D(0))[0] == 0
+
+
+def test_charts() -> None:
+    bars, lines = charts(periods(RENT + REST + earn("2026-01-01", "1500")))
+    assert [series.name for series in bars.series] == ["Income", "Budgeted", "Spent"]
+    assert [mark.value for mark in lines.series[0].marks][0] == 1500
+    assert len(charts(periods(RENT))) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [("1,500.50", D("1500.50")), ("", None), ("x", None), ("NaN", None), ("-1", None)],
+)
+def test_parse_income(text: str, number: Decimal | None) -> None:
+    assert parse_income(text) == number
+
+
+def test_fava_page(tmp_path: Path) -> None:
+    from fava.application import create_app
+
+    extension = "minchin.beancount.advanced_budgeting.fava_ext"
+    month = datetime.date.today().replace(day=1)
+    last = (month - datetime.timedelta(days=1)).replace(day=1)
+    trip = ('type: "target"', "target: 3000 CAD", SAVINGS)
+    path = tmp_path / "main.beancount"
+    path.write_text(
+        ACCOUNTS
+        + f'2020-01-01 custom "fava-extension" "{extension}"\n'
+        + f'{last} custom "advanced-budget" "start"\n'
+        + line("Rent", "amount: 1000", 'accounts: "Expenses:Rent"', on=str(last))
+        + line("Trip <b>", "tier: 2", *trip, on=str(last))
+        + paper(str(last), "note", "Slow month")
+        + earn(str(last), "1234")
+        + move(str(last), "Expenses:Fun", "11"),
+        encoding="utf-8",
+    )
+    client = create_app([path], load=True).test_client()
+    slug = client.get("/").headers["Location"].strip("/").split("/")[0]
+    url = f"/{slug}/extension/AdvancedBudget/"
+
+    page = client.get(url)
+    assert page.status_code == 200
+    assert "Try another income" in page.text
+    assert "Trip &lt;b&gt;" in page.text
+    assert page.text.count("<svg") == 2
+
+    page = client.get(f"{url}?period={last}").text
+    assert "1234" in page
+    assert "Slow month" in page
+    assert "Where the Money Is" in page
+    assert "(short)" in page
+    # nothing was spent of the 1000 for rent
+    assert re.search(r'class="under" title="Budget: 1000"\s*>\(\+1000\)', page)
+    assert "not in the budget" in page
+    assert "Try another income" not in page
+
+    assert "as if income were 5432 CAD" in client.get(url + "?income=5,432").text
+    assert client.get(url + "?income=x&period=x&budget=x").status_code == 200
+    assert "nothing in the dates" in client.get(url + "?time=2020").text
+
+
+def test_fava_page_without_a_budget(tmp_path: Path) -> None:
+    from fava.application import create_app
+
+    extension = "minchin.beancount.advanced_budgeting.fava_ext"
+    path = tmp_path / "main.beancount"
+    path.write_text(
+        ACCOUNTS + f'2020-01-01 custom "fava-extension" "{extension}"\n' + RENT,
+        encoding="utf-8",
+    )
+    client = create_app([path], load=True).test_client()
+    slug = client.get("/").headers["Location"].strip("/").split("/")[0]
+    page = client.get(f"/{slug}/extension/AdvancedBudget/").text
+    assert "There is no budget yet" in page
+    assert "for the budget" in page

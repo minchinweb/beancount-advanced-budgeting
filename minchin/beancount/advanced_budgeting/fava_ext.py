@@ -1,0 +1,101 @@
+# Copyright (c) 2026 William Minchin
+"""
+The Fava page: a worktable for each period, fund balances and graphs.
+
+Load it with
+``custom "fava-extension" "minchin.beancount.advanced_budgeting.fava_ext"``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+
+from fava.context import g
+from fava.ext import FavaExtensionBase
+from flask import request
+
+from .charts import Chart, charts
+from .config import Budget, BudgetError
+from .engine import LineResult, PeriodResult, compute
+
+MOST_PERIODS = 36  # in the history and the graphs, or they get too cramped
+MOST_COMPARED = 12  # periods side by side
+
+
+@dataclass
+class View:
+    """What to show, from the page's address and Fava's time filter."""
+
+    errors: list[BudgetError]
+    names: list[str] = field(default_factory=list)
+    budget: Budget | None = None
+    #: The periods that Fava's time filter lets through, oldest first.
+    periods: list[PeriodResult] = field(default_factory=list)
+    period: PeriodResult | None = None
+    previous: PeriodResult | None = None
+    next: PeriodResult | None = None
+    #: The income typed in, if the period is worked out from it.
+    expected: Decimal | None = None
+    charts: list[Chart] = field(default_factory=list)
+    #: The latest periods, newest first, and how each line did in them.
+    compared: list[PeriodResult] = field(default_factory=list)
+    comparison: dict[str, list[LineResult | None]] = field(default_factory=dict)
+
+
+def compare(periods: list[PeriodResult]) -> dict[str, list[LineResult | None]]:
+    """Line up each line's results, with ``None`` where it wasn't in the budget."""
+    names = dict.fromkeys(item.line.name for period in periods for item in period.lines)
+    by_name = [{item.line.name: item for item in period.lines} for period in periods]
+    return {name: [items.get(name) for items in by_name] for name in names}
+
+
+def parse_income(text: str | None) -> Decimal | None:
+    """Read the income typed in on the page; ``None`` if it isn't usable."""
+    try:
+        number = Decimal((text or "").replace(",", "").strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and 0 <= number < 10**12 else None
+
+
+class AdvancedBudget(FavaExtensionBase):
+    """Adds the "Budget" page."""
+
+    report_title = "Budget"
+
+    def view(self) -> View:
+        """Work out what the page shows."""
+        entries, options = self.ledger.all_entries, self.ledger.options
+        result = compute(entries, options)
+        view = View(result.errors, [item.budget.name for item in result.budgets])
+        if not result.budgets:
+            return view
+        wanted = request.args.get("budget")
+        index = view.names.index(wanted) if wanted in view.names else 0
+        view.budget = result.budgets[index].budget
+
+        dates = g.filtered.date_range
+        view.periods = [
+            period
+            for period in result.budgets[index].periods
+            if not dates or (period.start < dates.end and period.end > dates.begin)
+        ][-MOST_PERIODS:]
+        if not view.periods:
+            return view
+        view.charts = charts(view.periods)
+        view.compared = view.periods[: -MOST_COMPARED - 1 : -1]
+        view.comparison = compare(view.compared)
+        starts = [str(period.start) for period in view.periods]
+        start = request.args.get("period")
+        at = starts.index(start) if start in starts else len(starts) - 1
+        view.period = view.periods[at]
+        view.previous = view.periods[at - 1] if at else None
+        view.next = view.periods[at + 1] if at + 1 < len(starts) else None
+
+        expected = parse_income(request.args.get("income"))
+        if expected is not None and view.period.is_open:
+            view.expected = expected
+            what_if = compute(entries, options, expected_income=expected)
+            view.period = what_if.budgets[index].periods[-1]
+        return view

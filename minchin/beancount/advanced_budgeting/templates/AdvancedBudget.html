@@ -1,0 +1,256 @@
+{% import 'macros/_account_macros.html' as account_macros with context %}
+{% set view = extension.view() %}
+{% set budget = view.budget %}
+{% set period = view.period %}
+{% macro money(number) -%}
+  {{ number|format_currency(budget.currency)|incognito }}
+{%- endmacro %}
+{% macro cell(number, class="") -%}
+  <td class="num {{ class }}{{ " bad" if number and number < 0 }}">{% if number %}{{ money(number) }}{% endif %}</td>
+{%- endmacro %}
+{% macro link(target) -%}
+  {{ url_for('extension_report', extension_name=extension.name, budget=budget.name, period=target.start|string) }}
+{%- endmacro %}
+{% macro plan(line) -%}
+  {% if line.amount is not none %}{{ money(line.amount) }}{% endif %}
+  {%- if line.amount is not none and line.percent is not none %} + {% endif %}
+  {%- if line.percent is not none %}{{ line.percent.normalize().__format__("f") }}%{% endif %}
+  {%- if line.is_fund and not line.has_formula %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
+{%- endmacro %}
+{% macro bar(used, total) -%}
+  {% set share = (used / total * 100) if total > 0 else (100 if used > 0 else 0) %}
+  <div class="budget-bar" role="img" aria-label="{{ share|round|int }}% used" title="{{ share|round|int }}%"><div class="{{ "over" if used > total }}" style="width: {{ [[share, 0]|max, 100]|min|round|int }}%"></div></div>
+{%- endmacro %}
+
+<style>
+  .budget-nav { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5em 1.5em; }
+  .budget-nav h2 { margin: 0; }
+  .budget-summary { display: flex; flex-wrap: wrap; gap: 0.5em 2.5em; margin: 1em 0; }
+  .budget-summary dt { color: var(--text-color-lighter); }
+  .budget-summary dd { margin: 0; font-size: 1.5em; font-family: var(--font-family-monospaced); }
+  .budget-notice { padding: 0.5em 1em; border-left: 4px solid var(--warning, orange); background: var(--table-header-background); }
+  .budget-table { width: 100%; max-width: 80em; margin-bottom: 2em; }
+  .budget-table .num { text-align: right; }
+  .budget-table .bad, .budget-summary .bad { color: var(--error, #c0392b); }
+  .budget-table .flow td { font-weight: 600; background: var(--table-header-background); }
+  .budget-table small { opacity: 0.75; }
+  .budget-table .current td { font-weight: 600; }
+  .budget-scroll { max-width: 100%; overflow-x: auto; }
+  .budget-table .under { color: var(--diff-positive, #3f8f43); font-size: 0.9em; }
+  .budget-table .over { color: var(--diff-negative, #c0392b); font-size: 0.9em; }
+  .budget-bar { width: 8em; height: 0.75em; background: var(--table-border, silver); }
+  .budget-bar div { height: 100%; background: #5fa463; }
+  .budget-bar div.over { background: #c0605f; }
+  .budget-chart { width: 100%; max-width: 80em; margin: 0 0 2em; }
+  .budget-chart svg { width: 100%; height: auto; }
+  .budget-chart text { font-size: 11px; fill: var(--text-color); }
+  .budget-chart .grid { stroke: var(--text-color); stroke-opacity: 0.15; }
+  .budget-key { display: inline-block; width: 0.8em; height: 0.8em; margin: 0 0.3em 0 1em; }
+</style>
+
+{% for error in view.errors %}
+<p class="budget-notice">{{ error.message }}{% if error.entry %} ({{ error.entry.date }}){% endif %}</p>
+{% endfor %}
+
+{% if not budget %}
+<p>There is no budget yet, or the problems above need fixing. Add something like this to your ledger, with the date to start from:</p>
+<pre>2026-01-01 custom "advanced-budget" "start"
+
+2026-01-01 custom "advanced-budget" "line" "Groceries"
+  tier: 1
+  amount: 600.00 CAD
+  accounts: "Expenses:Groceries"</pre>
+{% else %}
+
+{% if view.names|length > 1 %}
+<p>
+  {% for name in view.names %}
+    {% if name == budget.name %}<strong>{{ name }}</strong>
+    {% else %}<a href="{{ url_for('extension_report', extension_name=extension.name, budget=name) }}">{{ name }}</a>{% endif %}
+    {% if not loop.last %}|{% endif %}
+  {% endfor %}
+</p>
+{% endif %}
+
+{% if not period %}
+<p>The budget has nothing in the dates you've filtered to, or hasn't started yet (it starts on {{ budget.start }}).</p>
+{% else %}
+
+<div class="budget-nav">
+  {% if view.previous %}<a href="{{ link(view.previous) }}">&larr; {{ view.previous.label }}</a>{% endif %}
+  <h2>{{ period.label }}</h2>
+  {% if view.next %}<a href="{{ link(view.next) }}">{{ view.next.label }} &rarr;</a>{% endif %}
+</div>
+
+{% if view.expected is not none %}
+<p class="budget-notice">Worked out as if income were {{ money(view.expected) }} {{ budget.currency }}. <a href="{{ link(period) }}">Go back to the real income</a></p>
+{% endif %}
+
+<dl class="budget-summary">
+  <div><dt>{{ "Allowance" if budget.allowance is not none else "Income" }}</dt><dd>{{ money(period.income) }} {{ budget.currency }}</dd></div>
+  {% if budget.carry %}<div><dt>Carried forward</dt><dd{% if period.carried < 0 %} class="bad"{% endif %}>{{ money(period.carried) }}</dd></div>{% endif %}
+  <div><dt>Budgeted</dt><dd>{{ money(period.planned) }}</dd></div>
+  <div><dt>Spent</dt><dd>{{ money(period.spent) }}</dd></div>
+  <div><dt>{{ "Expected to be left" if period.is_open else "Left" }}</dt><dd{% if period.left < 0 %} class="bad"{% endif %}>{{ money(period.left) }}</dd></div>
+</dl>
+
+{% if period.is_open %}
+<form method="get" action="{{ url_for('extension_report', extension_name=extension.name) }}">
+  {% for name in ("time", "account", "filter") if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endfor %}
+  <input type="hidden" name="budget" value="{{ budget.name }}">
+  <input type="hidden" name="period" value="{{ period.start }}">
+  <label>Try another income: <input type="text" inputmode="decimal" name="income" size="12" value="{{ view.expected if view.expected is not none else "" }}"></label>
+  <button type="submit">Work it out</button>
+</form>
+{% endif %}
+
+{% if period.notes %}
+<ul>
+  {% for note in period.notes %}<li>{{ note.date }}{% if note.line %}, <strong>{{ note.line }}</strong>{% endif %}: {{ note.text }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<h3>Worktable</h3>
+<table class="budget-table">
+  <thead>
+    <tr>
+      <th>Line</th>
+      <th title="An amount, plus a percentage of what reaches the tier">Plan</th>
+      <th title="What the plan comes to">Budgeted ({{ budget.currency }})</th>
+      <th title="What there was enough money for">Funded</th>
+      <th>Spent</th>
+      <th title="Funded, less spent. For funds, the balance.">Remaining</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for tier in period.tiers %}
+    <tr class="flow"><td colspan="3">Tier {{ tier.number }}: money coming in{% if tier.funding == "proportional" %} <small>(shared in proportion)</small>{% endif %}</td><td class="num">{{ money(tier.inflow) }}</td><td colspan="3"></td></tr>
+    {% for result in tier.lines %}
+    <tr>
+      <td>{{ result.line.name }}{% if result.line.is_fund %} <small>({{ result.line.type }})</small>{% endif %}</td>
+      <td class="num">{{ plan(result.line) }}</td>
+      {{ cell(result.planned) }}
+      <td class="num"{% if result.short %} title="Short by {{ money(result.short) }}"{% endif %}>{{ money(result.funded) }}{% if result.short %} <span class="bad">(short)</span>{% endif %}</td>
+      {{ cell(result.actual) }}
+      <td class="num{{ " bad" if result.remaining < 0 }}">{{ money(result.remaining) }}</td>
+      <td>{% if not result.line.is_fund %}{{ bar(result.actual, result.funded) }}{% elif result.line.type == "target" %}{{ bar(result.saved, result.line.target) }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+    {% set change = tier.total("funded") - tier.total("used") %}
+    {% if change %}
+    <tr><td colspan="3"><em>True-up: {{ "less" if change > 0 else "more" }} spent than funded</em></td>{{ cell(change) }}<td colspan="3"></td></tr>
+    {% endif %}
+    {% endfor %}
+    {% for account, number in period.unbudgeted.items() %}
+    <tr><td colspan="4">{{ account_macros.account_name(ledger, account) }} <small>(not in the budget)</small></td>{{ cell(number) }}<td colspan="2"></td></tr>
+    {% endfor %}
+    <tr class="flow"><td colspan="3">{{ "Expected to be left" if period.is_open else "Left" }}</td><td class="num{{ " bad" if period.left < 0 }}">{{ money(period.left) }}</td><td colspan="3"></td></tr>
+  </tbody>
+</table>
+
+{% if period.funds %}
+<h3>Funds</h3>
+<table class="budget-table">
+  <thead>
+    <tr>
+      <th>Fund</th><th>Opening ({{ budget.currency }})</th><th>Contributed</th><th>Spent</th><th title="Paper transactions">Paper</th><th>Balance</th>
+      <th title="For an annual account, the cost of a year">Target</th><th>Due</th><th title="To have enough in time">Suggested</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for fund in period.funds %}
+    <tr>
+      <td>{{ fund.line.name }} <small>({{ fund.line.type }})</small></td>
+      {{ cell(fund.opening) }}{{ cell(fund.funded) }}{{ cell(fund.actual) }}{{ cell(fund.paper) }}
+      <td class="num{{ " bad" if fund.closing < 0 }}">{{ money(fund.closing) }}</td>
+      {{ cell(fund.line.target) }}
+      <td>{{ fund.line.due or "" }}{% if fund.line.type == "target" and fund.line.due and fund.line.due < period.start %} <small>(past)</small>{% endif %}</td>
+      <td class="num">{% if fund.suggested is not none %}{{ money(fund.suggested) }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if period.holdings %}
+<h3>Where the Money Is</h3>
+<table class="budget-table">
+  <thead>
+    <tr>
+      <th>Account</th><th>For</th>
+      <th title="What your lines have set aside there">Should hold ({{ budget.currency }})</th>
+      <th title="At the end of the period, or so far">Holds</th>
+      <th title="What isn't set aside for anything">Spare</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for holding in period.holdings %}
+    <tr class="flow">
+      <td colspan="2">{{ account_macros.account_name(ledger, holding.account) }}</td>
+      <td class="num">{{ money(holding.wanted) }}</td><td class="num">{{ money(holding.balance) }}</td>
+      <td class="num{{ " bad" if holding.spare < 0 }}">{{ money(holding.spare) }}{% if holding.spare < 0 %} (short){% endif %}</td>
+    </tr>
+    {% for name, number in holding.lines.items() %}
+    <tr><td></td><td>{{ name }}</td><td class="num{{ " bad" if number < 0 }}">{{ money(number) }}</td><td colspan="2"></td></tr>
+    {% endfor %}
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h3>Actual and Budget</h3>
+<p>What was spent (or put in, for funds). In brackets is how far that is from the budget; hold the mouse over it to see the budget.</p>
+<div class="budget-scroll">
+<table class="budget-table">
+  <thead><tr><th>Line ({{ budget.currency }})</th>{% for past in view.compared %}<th><a href="{{ link(past) }}">{{ past.label }}</a>{% if past.is_open %} <small>(so far)</small>{% endif %}</th>{% endfor %}</tr></thead>
+  <tbody>
+    {% for name, results in view.comparison.items() %}
+    <tr>
+      <td>{{ name }}{% if (results|select|first).line.is_fund %} <small>(put in)</small>{% endif %}</td>
+      {% for result in results %}
+      <td class="num">{% if result %}{{ money(result.done) }}{% if result.difference %}<br><span class="{{ "under" if result.difference > 0 else "over" }}" title="Budget: {{ money(result.planned) }}">({{ "+" if result.difference > 0 else "-" }}{{ money(result.difference|abs) }})</span>{% endif %}{% endif %}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h3>Graphs</h3>
+{% for chart in view.charts %}
+<figure class="budget-chart">
+  <figcaption>{{ chart.title }}{% for series in chart.series %}<span class="budget-key" style="background: {{ series.colour }}"></span>{{ series.name }}{% endfor %}</figcaption>
+  <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.title }}">
+    {% for y, value in chart.ticks %}
+    <line class="grid" x1="{{ chart.left }}" x2="{{ chart.width }}" y1="{{ y|round(1) }}" y2="{{ y|round(1) }}"></line>
+    <text x="{{ chart.left - 6 }}" y="{{ (y + 4)|round(1) }}" text-anchor="end">{{ money(value) }}</text>
+    {% endfor %}
+    {% for x, label in chart.labels %}<text x="{{ x|round(1) }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ label }}</text>{% endfor %}
+    {% for series in chart.series %}
+    {% if not chart.is_bars %}<polyline points="{{ series.path }}" fill="none" stroke="{{ series.colour }}" stroke-width="2"></polyline>{% endif %}
+    {% for mark in series.marks %}
+    {% if chart.is_bars %}<rect x="{{ mark.x|round(1) }}" y="{{ mark.y|round(1) }}" width="{{ mark.width|round(1) }}" height="{{ mark.height|round(1) }}" fill="{{ series.colour }}">
+    {%- else %}<circle cx="{{ mark.x|round(1) }}" cy="{{ mark.y|round(1) }}" r="3.5" fill="{{ series.colour }}">{% endif %}
+      <title>{{ series.name }}, {{ mark.label }}: {{ money(mark.value) }}</title>{{ "</rect>"|safe if chart.is_bars else "</circle>"|safe }}
+    {% endfor %}
+    {% endfor %}
+  </svg>
+</figure>
+{% endfor %}
+
+<h3>History</h3>
+<table class="budget-table">
+  <thead><tr><th>Period</th><th>Income ({{ budget.currency }})</th><th>Budgeted</th><th>Spent</th><th>Left</th></tr></thead>
+  <tbody>
+    {% for past in view.periods|reverse %}
+    <tr{% if past.start == period.start %} class="current"{% endif %}>
+      <td><a href="{{ link(past) }}">{{ past.label }}</a>{% if past.is_open %} <small>(so far)</small>{% endif %}</td>
+      <td class="num">{{ money(past.income) }}</td><td class="num">{{ money(past.planned) }}</td><td class="num">{{ money(past.spent) }}</td>
+      <td class="num{{ " bad" if past.left < 0 }}">{{ money(past.left) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endif %}
