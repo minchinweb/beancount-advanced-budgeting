@@ -134,6 +134,9 @@ Setting        Default        Meaning
 ``amount``     none           A fixed amount each period
 ``percent``    none           A percentage of the money reaching the top of the
                               tier, added to ``amount``
+``overflow``   ``FALSE``      ``TRUE`` gives it whatever is left in its tier,
+                              instead of an ``amount`` or ``percent`` (see
+                              `Whatever Is Left`_)
 ``accounts``   none           Where the money is spent. Separate them with
                               commas; each includes everything beneath it, and
                               ``*`` is a wildcard
@@ -171,10 +174,10 @@ their balance:
   it counts as saved, so paying a deposit early doesn't make it save that money
   again. To save for the same thing later, add a line with a new name, or ``"end"``
   this one for at least one period.
-- **Savings**: takes its ``amount`` or ``percent``, without a limit.
+- **Savings**: takes its ``amount``, ``percent`` or ``overflow``, without a limit.
 
-Annual and target lines contribute the suggestion, unless you give an ``amount``
-or ``percent``. A target line with none of these and no ``due`` takes all it can
+Annual and target lines contribute the suggestion, unless you give an ``amount``,
+``percent`` or ``overflow``. A target line with none of these and no ``due`` takes all it can
 get.
 
 Contributions happen in the budget only; no transactions are made. If you list
@@ -231,15 +234,39 @@ tier 2, and then 20% of what reaches tier 3:
      percent: 20
 
 It's still one fund, with one balance and one target, and both stop when it's full. A
-``"share"`` takes a ``tier``, an ``amount`` or a ``percent`` (or both), and an
-``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
+``"share"`` takes a ``tier``, an ``amount`` or a ``percent`` (or both) or
+``overflow``, and an ``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
 
 - If a line contributes what's suggested, an earlier tier's share counts towards that,
   and a later one is extra.
 - Within a tier, shares and lines are funded in the order they're written. If a line
-  before it takes everything (``percent: 100``), give the share an ``order: -1``.
+  before it takes everything (``percent: 100``), use ``overflow`` for that line
+  instead.
 - For an expense line, spending uses up each tier's money in turn. The last tier pays
   for anything more.
+
+Whatever Is Left
+----------------
+
+``overflow: TRUE`` gives a line all the money that its tier's other lines leave:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "line" "Long-term savings"
+     tier: 3
+     type: "savings"
+     overflow: TRUE
+
+It's funded last, wherever it's written, and after the tier's true-up: if the other
+lines spend less than planned, it gets the difference. As it has no plan of its own,
+it's never short, unlike a line with ``percent: 100`` that comes after others.
+
+- Nothing reaches the tiers below, unless it's a target that fills up.
+- If a tier has several, the first gets everything, up to its target if it has one.
+- To change a line from ``percent`` to ``overflow``, take the other setting away with
+  ``percent:``.
+- Spending that isn't in any line comes off after all the tiers, so it makes *Left*
+  negative.
 
 Several Accounts in One Line
 ----------------------------
@@ -320,7 +347,8 @@ For each period:
 
 1. The period's own income (plus what was carried) goes to the top of tier 1.
 2. The tier's lines are funded in order, each in full before the next, until the
-   money runs out; or in proportion (see `When a Tier Is Short`_).
+   money runs out; or in proportion (see `When a Tier Is Short`_). An ``overflow``
+   line waits until after the true-up.
 3. The true-up: what the tier *used* is taken off, and the rest goes to the next
    tier. Expense lines use what was spent, and funds use what was contributed.
 4. Spending that no line covers comes off what's left at the end.

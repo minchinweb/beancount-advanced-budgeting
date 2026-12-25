@@ -43,13 +43,14 @@ VALUE_COUNTS = {"start": 0, "add": 2, "reduce": 2}
 
 SETTINGS = ("cadence", "currency", "income", "exclude", "allowance", "carry")
 TIER_KEYS = ("funding",)
-SHARE_KEYS = ("tier", "order", "amount", "percent")
+SHARE_KEYS = ("tier", "order", "amount", "percent", "overflow")
 LINE_KEYS = (
     "type",
     "tier",
     "order",
     "amount",
     "percent",
+    "overflow",
     "accounts",
     "target",
     "due",
@@ -74,6 +75,8 @@ class Share:
     amount: Decimal | None = None
     #: Of the money reaching the top of that tier.
     percent: Decimal | None = None
+    #: Whether it gets whatever that tier's other lines leave.
+    overflow: bool = False
     #: Where it's written, to fund a tier in that order.
     position: int = 0
 
@@ -89,6 +92,8 @@ class Line:
     amount: Decimal | None = None
     #: Of the money reaching the top of the tier.
     percent: Decimal | None = None
+    #: Whether it gets whatever the tier's other lines leave.
+    overflow: bool = False
     accounts: tuple[str, ...] = ()
     #: "annual": the cost of a year. "target": what to save up.
     target: Decimal | None = None
@@ -108,7 +113,7 @@ class Line:
     @property
     def has_formula(self) -> bool:
         """Whether you chose the contribution, instead of taking the suggestion."""
-        return self.amount is not None or self.percent is not None
+        return self.overflow or self.amount is not None or self.percent is not None
 
     @property
     def last_tier(self) -> int:
@@ -121,7 +126,7 @@ class Line:
         for other in self.shares:
             if other.tier == share.tier:
                 share = replace(share, position=other.position)
-        if share.amount or share.percent:
+        if share.amount or share.percent or share.overflow:
             shares.append(share)
         return replace(self, shares=tuple(shares))
 
@@ -297,9 +302,9 @@ def _parse_value(key: str, value: Any, currency: str) -> Any:
         if not isinstance(value, datetime.date):
             raise ValueError("'due' must be a date, without quotes")
         return value
-    if key == "carry":
+    if key in ("carry", "overflow"):
         if not isinstance(value, bool):
-            raise ValueError("'carry' must be TRUE or FALSE")
+            raise ValueError(f"'{key}' must be TRUE or FALSE")
         return value
     if not isinstance(value, str) or not value:
         raise ValueError(f"'{key}' must be text in quotes")
@@ -318,7 +323,13 @@ def _check_line(line: Line) -> list[str]:
     """List the problems with a complete line."""
     problems = []
     if line.type in ("expense", "savings") and not line.has_formula:
-        problems.append(f"'{line.name}' needs an 'amount' or a 'percent'")
+        problems.append(f"'{line.name}' needs an 'amount', 'percent' or 'overflow'")
+    for terms in (line, *line.shares):
+        if terms.overflow and (terms.amount is not None or terms.percent is not None):
+            problems.append(
+                f"'{line.name}': 'overflow' takes what's left in tier {terms.tier}, "
+                "so it can't have an 'amount' or a 'percent' too"
+            )
     if line.type in ("expense", "annual") and not line.accounts:
         problems.append(f"'{line.name}' needs 'accounts'")
     if line.type in ("annual", "target"):
@@ -455,8 +466,8 @@ class _Reader:
         values = self.values(entry, SHARE_KEYS, budget.currency, extra=("comment",))
         if "tier" not in entry.meta:
             self.error(entry, "a \"share\" needs a 'tier'")
-        if "amount" not in entry.meta and "percent" not in entry.meta:
-            self.error(entry, "a \"share\" needs an 'amount' or a 'percent'")
+        if not {"amount", "percent", "overflow"} & entry.meta.keys():
+            self.error(entry, "a \"share\" needs an 'amount', 'percent' or 'overflow'")
         position = self.positions[id(entry)]
         share = Share(**{"tier": 0, **values}, position=position)
         budget.changes.append(LineChange(entry.date, name, {}, entry, share=share))

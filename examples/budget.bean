@@ -61,7 +61,7 @@
 2026-01-01 custom "advanced-budget" "line" "Long-term savings"
   tier: 3
   type: "savings"
-  percent: 100
+  overflow: TRUE
 
 ; Half of the insurance was already set aside when this budget began.
 2026-01-01 custom "advanced-budget" "add" "House insurance" 570.00 CAD

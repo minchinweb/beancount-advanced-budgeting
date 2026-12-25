@@ -12,10 +12,12 @@
   {{ url_for('extension_report', extension_name=extension.name, budget=budget.name, period=target.start|string) }}
 {%- endmacro %}
 {% macro plan(terms, line) -%}
-  {% if terms.amount is not none %}{{ money(terms.amount) }}{% endif %}
+  {% if terms.overflow %}what's left{% else %}
+  {%- if terms.amount is not none %}{{ money(terms.amount) }}{% endif %}
   {%- if terms.amount is not none and terms.percent is not none %} + {% endif %}
   {%- if terms.percent is not none %}{{ terms.percent.normalize().__format__("f") }}%{% endif %}
   {%- if line.is_fund and terms.amount is none and terms.percent is none %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
+  {%- endif %}
 {%- endmacro %}
 {% macro bar(used, total) -%}
   {% set share = [(used / total * 100) if total > 0 else (100 if used > 0 else 0), 0]|max|round|int %}

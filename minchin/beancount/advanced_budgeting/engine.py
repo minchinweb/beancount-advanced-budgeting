@@ -423,11 +423,23 @@ class _Calculator:
         inflow: Decimal,
         balance: Decimal,
         lines: Sequence[Line],
+        rest: Decimal,
     ) -> Decimal:
-        """What a line should get from a tier, if there is enough money."""
+        """
+        What a line should get from a tier, if there is enough money.
+
+        Args:
+            portion: The line, and what it asks this tier for.
+            inflow: The money reaching the top of the tier.
+            balance: The line's balance, before any contribution.
+            lines: All of the period's lines.
+            rest: What the tier has left, for an ``overflow``.
+        """
         line, terms = portion.line, portion.terms
         given = portion.result.funded  # by earlier tiers
-        if portion.share or line.has_formula:
+        if terms.overflow:
+            planned = rest
+        elif portion.share or line.has_formula:
             planned = (terms.amount or ZERO) + inflow * (terms.percent or ZERO) / 100
         elif portion.result.suggested is not None:
             planned = max(portion.result.suggested - given, ZERO)
@@ -581,17 +593,24 @@ class _Calculator:
         flow = period.income + carried
         for number in sorted({number for number, _ in portions}):
             tier = TierResult(number, max(flow, ZERO), budget.funding(number, end))
-            tier.portions = [portion for at, portion in portions if at == number]
-            for portion in tier.portions:
+            in_tier = [portion for at, portion in portions if at == number]
+            first = [portion for portion in in_tier if not portion.terms.overflow]
+            last = [portion for portion in in_tier if portion.terms.overflow]
+            tier.portions = first + last
+            for portion in first:
                 balance = self.early_balance(portion.result, period)
-                portion.planned = self.plan(portion, tier.inflow, balance, lines)
+                portion.planned = self.plan(portion, tier.inflow, balance, lines, ZERO)
             funded = share_out(
-                [portion.planned for portion in tier.portions],
-                tier.inflow,
-                tier.funding,
+                [portion.planned for portion in first], tier.inflow, tier.funding
             )
-            for portion, money in zip(tier.portions, funded):
+            for portion, money in zip(first, funded):
                 portion.funded = money
+                self.use(portion, number, period.is_open)
+            for portion in last:  # after the true-up, so it's what's really left
+                rest = max(flow - tier.total("used"), ZERO)
+                balance = self.early_balance(portion.result, period)
+                portion.planned = self.plan(portion, tier.inflow, balance, lines, rest)
+                portion.funded = portion.planned
                 self.use(portion, number, period.is_open)
             flow -= tier.total("used")
             tier.outflow = flow

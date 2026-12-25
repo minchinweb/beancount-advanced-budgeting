@@ -6,6 +6,7 @@ Changelog
   true-up for what was really spent before moving on to the next tier.
 - :feature:`-` Fund a tier's lines in order, or in proportion when money is short.
 - :feature:`-` Let several tiers pay for one line (``"share"``).
+- :feature:`-` Give a line whatever its tier has left (``overflow``).
 - :feature:`-` Keep balances for annual accounts, target funds and long-term
   savings, and suggest what to contribute.
 - :feature:`-` Change fund balances with paper transactions.

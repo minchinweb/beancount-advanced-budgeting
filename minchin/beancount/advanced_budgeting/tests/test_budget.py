@@ -507,6 +507,64 @@ def test_share_changes_and_stops() -> None:
     assert funded == [360, 210, 200]
 
 
+# Lines that get whatever is left
+
+
+SPARE = line("Spare", "tier: 2", 'type: "savings"', "overflow: TRUE")
+
+
+@pytest.mark.parametrize(
+    ("spent", "spare"),
+    [("0", 2000), ("150", 1850), ("300", 1700), ("2500", 0), ("-50", 2050)],
+)
+def test_overflow_gets_what_is_left(spent: str, spare: int) -> None:
+    """It comes after the true-up, and is never short, wherever it's written."""
+    text = RENT + SPARE + FUN + earn("2026-01-01", "3000")
+    text += move("2026-01-02", "Expenses:Rent", "1000")
+    january = periods(text + move("2026-01-03", "Expenses:Fun", spent))[0]
+    found = find(january, "Spare")
+    assert (found.funded, found.short) == (spare, 0)
+    assert find(january, "Fun").planned == 200
+    assert january.left == min(2000 - D(spent), 0)
+
+
+def test_overflow_in_the_current_period() -> None:
+    """Money that may still be spent isn't left over yet."""
+    text = RENT + FUN + SPARE + earn("2026-01-01", "3000")
+    january = periods(text, date(2026, 1, 10))[0]
+    assert find(january, "Spare").funded == 1800
+
+
+def test_overflow_in_a_proportional_tier() -> None:
+    """The others come first, even when there isn't enough for them."""
+    tier = '2026-01-01 custom "advanced-budget" "tier" 1\n  funding: "proportional"\n'
+    text = tier + line("A", 'type: "savings"', "amount: 300 CAD")
+    text += line("B", 'type: "savings"', "amount: 100 CAD")
+    text += line("Spare", 'type: "savings"', "overflow: TRUE")
+    text += earn("2026-01-01", "200") + earn("2026-02-01", "500")
+    january, february = periods(text)[:2]
+    assert [item.funded for item in january.lines] == [150, 50, 0]
+    assert [item.funded for item in february.lines] == [300, 100, 100]
+
+
+def test_overflow_stops_at_a_target() -> None:
+    """The next overflow, or tier, gets the rest."""
+    text = line("Car", 'type: "target"', "target: 700 CAD", "overflow: TRUE")
+    text += line("Spare", 'type: "savings"', "overflow: TRUE")
+    text += earn("2026-01-01", "500") + earn("2026-02-01", "500")
+    january, february = periods(text)[:2]
+    assert [item.funded for item in january.lines] == [500, 0]
+    assert [item.funded for item in february.lines] == [200, 300]
+
+
+def test_overflow_share() -> None:
+    text = line("Car", 'type: "target"', "target: 9000 CAD", "amount: 200 CAD")
+    text += share("Car", "tier: 2", "overflow: TRUE") + FUN
+    january = periods(text + earn("2026-01-01", "1000"), date(2026, 1, 10))[0]
+    assert find(january, "Car").funded == 200 + 800 - 80
+    assert january.left == 0
+
+
 # Where the money is
 
 SAVINGS = 'asset: "Assets:Savings"'
@@ -653,7 +711,13 @@ def test_expected_income_only_changes_the_open_period() -> None:
         (START + RENT + share("Rnet", "tier: 2", "percent: 5"), "no line 'Rnet' yet"),
         (START + RENT + share("Rent", "tier: 1", "percent: 5"), "already in tier 1"),
         (START + RENT + share("Rent", "percent: 5"), "needs a 'tier'"),
-        (START + RENT + share("Rent", "tier: 2"), "needs an 'amount' or a"),
+        (START + RENT + share("Rent", "tier: 2"), "needs an 'amount', 'percent' or"),
+        (START + line("X", 'type: "savings"', "overflow: 5"), "TRUE or FALSE"),
+        (START + SPARE.replace("overflow", "percent: 5\n  overflow"), "can't have an"),
+        (
+            START + RENT + share("Rent", "tier: 2", "amount: 5", "overflow: TRUE"),
+            "what's left in tier 2",
+        ),
         (START + line("X", "ammount: 5"), "unknown setting 'ammount'"),
         (START + line("X", "amount: 5 USD"), "must be in CAD"),
         (START + line("X", "tier: 1.5"), "'tier' must be"),
@@ -804,6 +868,7 @@ def test_flows_add_up(text: str, settings: str) -> None:
     shared = share("Rent", "tier: 2", "amount: 100 CAD")
     found = periods(settings + RENT + FUN + text)
     found += periods(settings + RENT + FUN + shared + text)
+    found += periods(settings + RENT + SPARE + FUN + text)
     for period in found:
         steps = stages(period)
         for stage in steps:
