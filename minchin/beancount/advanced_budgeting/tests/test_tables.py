@@ -423,6 +423,27 @@ def test_editor_offers_accounts(tmp_path: Path) -> None:
     assert choices["asset"][0] == "Assets:Bank"
 
 
+def test_editor_shows_averages(tmp_path: Path) -> None:
+    """Even when there's nothing in the budget yet."""
+    spent = "".join(
+        f'2026-0{month}-05 * "Shop"\n  {account}  90 CAD\n  Assets:Bank\n'
+        for month in (1, 2, 3)
+        for account in ("Expenses:Rent", "Expenses:Food")
+    )
+    start = START.replace("2026-01-01", "2026-04-01")
+    page = Page(tmp_path, start + spent)
+    query = {"edit": "new", "from": "2026-04-01"}
+    text = page.client.get(page.url, query_string=query).text
+    assert "On average, from 2026-01 to 2026-03 (3 months)" in text
+    assert len(re.findall(r"</a>\s*: 90", text)) == 2
+
+    page = Page(tmp_path, start + spent + table(FULL, on="2026-04-01"))
+    text = page.client.get(page.url, query_string=query).text
+    grid = text.split("budget-editor")[-1].split("</table>")[0]
+    assert grid.count("Usually spent") == 1
+    assert re.findall(r'class="num usual">([^<]*)</td>', grid)[:1] == ["90"]
+
+
 def test_editor_help_is_right(tmp_path: Path) -> None:
     """What it says you can write is what can be read."""
     page = Page(tmp_path, START + table("Rent | 1000 | Expenses:Rent"))

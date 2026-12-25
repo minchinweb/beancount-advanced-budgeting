@@ -19,6 +19,7 @@ from fava.ext import FavaExtensionBase, extension_endpoint
 from fava.helpers import FavaAPIError
 from flask import request
 
+from .averages import Averages, averages
 from .charts import Chart, FundCharts, charts, fund_charts
 from .config import Budget, BudgetError, read_budgets
 from .editor import (
@@ -67,6 +68,8 @@ class View:
     #: The latest periods, newest first, and how each line did in them.
     compared: list[PeriodResult] = field(default_factory=list)
     comparison: dict[str, list[LineResult | None]] = field(default_factory=dict)
+    #: What a period usually comes to, before this one or the one being edited.
+    averages: Averages | None = None
     #: The tables that can be edited: their IDs, and when they start.
     tables: list[tuple[str, str]] = field(default_factory=list)
     #: The first day to change, in the editor's form.
@@ -149,6 +152,8 @@ class AdvancedBudget(FavaExtensionBase):
         if view.period.is_open:  # one scale for every income, to compare them
             view.most_income = max(most_income(view.periods), expected or Decimal())
         view.flow = flow_chart(view.period, view.most_income)
+        if not view.editor:
+            view.averages = averages(entries, options, view.budget, view.period.start)
         return view
 
     def view_editor(self, view: View, periods: list[PeriodResult]) -> None:
@@ -169,6 +174,9 @@ class AdvancedBudget(FavaExtensionBase):
                 view.editor = open_editor(entries, view.budget, target, view.edit_from)
                 view.edit_previous, view.edit_next = neighbours(
                     entries, view.budget, view.editor, view.edit_from
+                )
+                view.averages = averages(
+                    entries, self.ledger.options, view.budget, view.editor.date
                 )
                 view.choices = account_choices(
                     entries, self.ledger.options, view.editor.date

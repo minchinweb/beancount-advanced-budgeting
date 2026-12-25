@@ -9,6 +9,7 @@ import re
 from beancount import loader
 import pytest
 
+from minchin.beancount.advanced_budgeting.averages import Averages, averages
 from minchin.beancount.advanced_budgeting.charts import (
     Chart,
     FundCharts,
@@ -82,6 +83,7 @@ def earn(on: str, amount: str) -> str:
 RENT = line("Rent", "amount: 1000 CAD", 'accounts: "Expenses:Rent"')
 FUN = line("Fun", "tier: 2", "percent: 10", 'accounts: "Expenses:Fun"')
 REST = line("Rest", "tier: 3", 'type: "savings"', "percent: 100")
+FUN_ACCOUNT = 'accounts: "Expenses:Fun"'
 BILLS = ('type: "annual"', "target: 1200 CAD", 'accounts: "Expenses:Bills"')
 
 
@@ -803,6 +805,52 @@ def test_expected_income_only_changes_the_open_period() -> None:
     assert find(result.budgets[0].periods[-1], "Rent").funded == 900
 
 
+# Averages
+
+
+def average(text: str, on: date = TODAY, today: date = TODAY) -> Averages | None:
+    entries, errors, options = loader.load_string(ACCOUNTS + text)
+    assert not errors
+    [budget] = compute(entries, options, today=today).budgets
+    return averages(entries, options, budget.budget, on, today)
+
+
+def test_averages_are_over_the_year_before() -> None:
+    text = START + RENT + line("Trip", 'type: "savings"', "amount: 5", FUN_ACCOUNT)
+    text += earn("2025-02-01", "99999") + earn("2026-03-02", "99999")  # outside it
+    text += earn("2025-03-01", "2400") + earn("2026-02-28", "1200")
+    text += move("2025-06-01", "Expenses:Rent", "1200")
+    text += move("2025-06-01", "Expenses:Fun", "240")
+    text += move("2025-06-01", "Expenses:Food", "60")
+    found = average(text, date(2026, 3, 15))
+    assert (found.count, found.first, found.last) == (12, "2025-03", "2026-02")
+    assert found.income == 300
+    # sorted into today's lines, though most of it is from before the budget
+    assert found.lines == {"Rent": 100, "Trip": 20}
+    assert found.unbudgeted == {"Expenses:Food": 5}
+    assert (found.spent, found.left) == (125, 175)
+    # for a date in the future, it's the last finished year
+    assert average(text, date(2027, 1, 1)).last == "2026-03"
+
+
+def test_averages_of_a_new_ledger() -> None:
+    text = START + RENT + earn("2026-02-10", "300") + earn("2026-04-01", "9999")
+    found = average(text)
+    assert (found.count, found.first, found.income) == (2, "2026-02", 150)
+    assert average(text, date(2026, 2, 1)) is None
+    assert average(START + RENT) is None
+    opening = move("2025-10-31", "Assets:Savings", "500")
+    assert average(START + RENT + opening) is None
+    assert average(text + opening) == found
+
+
+def test_averages_follow_the_cadence() -> None:
+    settings = '  cadence: "weekly"\n  allowance: 40 CAD\n'
+    text = START + settings + RENT + move("2025-01-01", "Expenses:Rent", "1")
+    found = average(text + move("2026-04-01", "Expenses:Rent", "52"))
+    assert (found.count, found.income, found.lines) == (52, 40, {"Rent": 1})
+
+
 # Mistakes
 
 
@@ -1127,6 +1175,12 @@ def test_fava_page(tmp_path: Path) -> None:
     assert "not in the budget" in page
     assert "Try another income" not in page
     assert "Where It Goes" in page
+    assert "Averages" not in page  # there's nothing from before it
+    page = client.get(url).text
+    assert f"from {last:%Y-%m} to {last:%Y-%m} (1 month)" in page
+    averages = page.split("budget-averages")[-1].split("</table>")[0]
+    assert "1234" in averages
+    assert "not in the budget" in averages
 
     # the slider swaps in this part of the page
     page = client.get(url + "?income=5,432&partial=true").text

@@ -503,6 +503,10 @@ The Budget Page
 - *Actual and Budget* puts the last 12 periods side by side, with how far each line
   was from its budget in brackets, as in Fava's own reports. Hold the mouse over a
   difference to see the budget. For funds, it compares what was put in.
+- *Averages* has what usually comes in and goes out, over the 12 months (or 52 weeks)
+  before the period. It reads your ledger and not the budget, so it works for the time
+  before the budget began too, and spending is sorted into the lines you have now. It's
+  also at the top of the editor, with what each line usually spends beside its budget.
 - *Try another income* shows how a different income would be spread over the
   current period. Move the slider, or type an amount. The chart and the tables under
   it change; nothing is saved.
@@ -536,5 +540,5 @@ Working on This Package
    uv run fava examples/example.beancount
 
 ``config.py`` reads the directives and ``tables.py`` the tables, ``periods.py`` handles
-dates, and ``engine.py`` does the arithmetic. ``editor.py`` writes tables to the ledger. ``charts.py`` and ``flow.py`` lay out the graphs, and
+dates, and ``engine.py`` does the arithmetic. ``averages.py`` works out what's usual. ``editor.py`` writes tables to the ledger. ``charts.py`` and ``flow.py`` lay out the graphs, and
 ``plugin.py`` and ``fava_ext.py`` connect it all to Beancount and Fava.

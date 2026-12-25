@@ -21,6 +21,8 @@ Changelog
 - :feature:`-` Compare what an account holds with what the lines kept in it have
   set aside (``asset``).
 - :feature:`-` Show the actual amounts beside the budget, for several periods.
+- :feature:`-` Show average income and spending over the last year, on the page and in
+  the editor.
 - :feature:`-` Show where the money goes, from income through the tiers to each
   line, with a slider to try other incomes.
 - :feature:`-` Show each fund's balance, target, deposits and withdrawals on one

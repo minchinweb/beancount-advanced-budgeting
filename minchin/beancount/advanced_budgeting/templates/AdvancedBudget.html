@@ -8,6 +8,10 @@
 {% macro cell(number, class="") -%}
   <td class="num {{ class }}{{ " bad" if number and number < 0 }}">{% if number %}{{ money(number) }}{% endif %}</td>
 {%- endmacro %}
+{% set usual = view.averages %}
+{% macro over() -%}
+  from {{ usual.first }} to {{ usual.last }} ({{ usual.count }} {{ {"weekly": "week", "monthly": "month", "annual": "year"}[budget.cadence] }}{{ "s" if usual.count > 1 }})
+{%- endmacro %}
 {% macro link(target) -%}
   {{ url_for('extension_report', extension_name=extension.name, budget=budget.name, period=target.start|string) }}
 {%- endmacro %}
@@ -94,6 +98,7 @@
   .budget-editor td { padding: 0; }
   .budget-editor input { field-sizing: content; min-width: 100%; box-sizing: border-box; padding: 0.4em; border: 0; }
   .budget-editor select { width: 100%; padding: 0.4em 0.2em; color: inherit; background: transparent; border: 0; }
+  .budget-editor .usual { padding: 0.4em; opacity: 0.7; }
   .budget-editor input[readonly] { opacity: 0.7; }
   .budget-editor .buttons { white-space: nowrap; }
   .budget-editor tr.new-tier td { border-top: 3px solid var(--text-color-lighter, gray); }
@@ -171,6 +176,7 @@
       {%- if key == "line" and index is not none and not view.editor.entry %} readonly title="Its history goes by its name. To rename it, take it out and add another."{% endif %}
       {%- if key in view.choices %} autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="budget-choices"{% endif %}></td>
     {% endif %}
+    {% if key == "budget" and usual %}<td class="num usual">{% if not row.is_share and row.name in usual.lines %}{{ money(usual.lines[row.name]) }}{% endif %}</td>{% endif %}
     {% endfor %}
     <td class="buttons">{% if view.editor.entry %}<button type="button" class="up" title="Move it up">&uarr;</button>{% endif %}<button type="button" class="remove" title="Take it out">&times;</button></td>
   </tr>
@@ -179,9 +185,22 @@
   {%- if view.editor.entry %}This is the table as it's written, so an empty cell changes nothing.
   {%- else %}This is the whole budget. Only what you change is written, as a table dated {{ view.editor.date }}{% if view.editor.target == "once" %} for that period alone{% endif %}.
   {%- endif %} You can paste rows from a spreadsheet. In Accounts and Asset, type any part of an account's name to find it.</p>
+{% if usual %}
+<details open class="budget-usual"><summary>On average, {{ over() }}</summary>
+<dl class="budget-summary">
+  <div><dt>{{ "Allowance" if budget.allowance is not none else "Income" }}</dt><dd>{{ money(usual.income) }} {{ budget.currency }}</dd></div>
+  <div><dt>Spent</dt><dd>{{ money(usual.spent) }}</dd></div>
+  <div><dt>Left</dt><dd{% if usual.left < 0 %} class="bad"{% endif %}>{{ money(usual.left) }}</dd></div>
+</dl>
+{% if usual.unbudgeted %}
+<p>This includes spending that isn't in any line:</p>
+<ul>{% for account, number in usual.unbudgeted.items() %}<li>{{ account_macros.account_name(ledger, account) }}: {{ money(number) }}</li>{% endfor %}</ul>
+{% endif %}
+</details>
+{% endif %}
 <div class="budget-scroll">
 <table class="budget-table budget-editor" data-url="{{ url_for('extension_report', extension_name=extension.name).split('?')[0] }}save" data-done="{{ url_for('extension_report', extension_name=extension.name, budget=budget.name) }}" data-budget="{{ budget.name }}" data-edit="{{ view.editor.target }}" data-from="{{ view.edit_from }}" data-version="{{ view.editor.version }}">
-  <thead><tr>{% for _, title, _ in columns %}<th>{{ title }}</th>{% endfor %}<th></th></tr></thead>
+  <thead><tr>{% for key, title, _ in columns %}<th>{{ title }}</th>{% if key == "budget" and usual %}<th title="On average, {{ over() }}">Usually spent</th>{% endif %}{% endfor %}<th></th></tr></thead>
   <tbody>{% for row in view.editor.rows %}{{ grid_row(row, loop.index0) }}{% endfor %}</tbody>
 </table>
 </div>
@@ -454,6 +473,25 @@
   </tbody>
 </table>
 </div>
+
+{% if usual %}
+<h3>Averages</h3>
+<p>What usually comes in and goes out, {{ over() }}, beside the budget for {{ period.label }}. Spending is sorted into the lines there are now.</p>
+<table class="budget-table budget-averages">
+  <thead><tr><th>Line</th><th>Average ({{ budget.currency }})</th><th>Budget</th></tr></thead>
+  <tbody>
+    <tr class="flow"><td>{{ "Allowance" if budget.allowance is not none else "Income" }}</td>{{ cell(usual.income) }}<td></td></tr>
+    {% for result in period.lines %}
+    <tr><td>{{ result.line.name }}{% if result.line.is_fund %} <small>({{ result.line.type }})</small>{% endif %}</td>{{ cell(usual.lines.get(result.line.name)) }}{{ cell(result.planned) }}</tr>
+    {% endfor %}
+    {% for account, number in usual.unbudgeted.items() %}
+    <tr><td>{{ account_macros.account_name(ledger, account) }} <small>(not in the budget)</small></td>{{ cell(number) }}<td></td></tr>
+    {% endfor %}
+    <tr class="flow"><td>Everything spent</td>{{ cell(usual.spent) }}{{ cell(period.planned) }}</tr>
+    <tr class="flow"><td>Left</td>{{ cell(usual.left) }}<td></td></tr>
+  </tbody>
+</table>
+{% endif %}
 
 <h3>Graphs</h3>
 {% for chart in view.charts %}{{ draw(chart) }}{% endfor %}
