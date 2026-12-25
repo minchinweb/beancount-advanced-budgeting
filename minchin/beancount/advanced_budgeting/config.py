@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
 from typing import Any, NamedTuple
 
@@ -31,18 +31,20 @@ from beancount.core.amount import Amount
 from beancount.core.data import Custom, Directive, Open
 
 from .periods import CADENCES, period_start
+from .tables import END, SUGGESTED, Row, parse_budget, parse_table, parse_target
 
 DIRECTIVE = "advanced-budget"
 DEFAULT_NAME = "Budget"
 LINE_TYPES = ("expense", "annual", "target", "savings")
 PAPER = ("add", "reduce", "clear")
 FUNDING = ("in-order", "proportional")
-KINDS = ("start", "tier", "line", "share", "adjust", "end", *PAPER, "note")
+KINDS = ("start", "tier", "table", "line", "share", "adjust", "end", *PAPER, "note")
 #: How many values follow each kind of directive.
 VALUE_COUNTS = {"start": 0, "add": 2, "reduce": 2}
 
 SETTINGS = ("cadence", "currency", "income", "exclude", "allowance", "carry")
 TIER_KEYS = ("funding",)
+TABLE_KEYS = ("once",)
 SHARE_KEYS = ("tier", "order", "amount", "percent", "overflow")
 LINE_KEYS = (
     "type",
@@ -56,6 +58,13 @@ LINE_KEYS = (
     "due",
     "asset",
 )
+
+
+class Value(NamedTuple):
+    """A value of a ``custom`` directive, as Beancount's parser makes them."""
+
+    value: Any
+    dtype: Any = str
 
 
 class BudgetError(NamedTuple):
@@ -78,7 +87,7 @@ class Share:
     #: Whether it gets whatever that tier's other lines leave.
     overflow: bool = False
     #: Where it's written, to fund a tier in that order.
-    position: int = 0
+    position: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
@@ -106,7 +115,7 @@ class Line:
     #: From other tiers, on top of the line's own.
     shares: tuple[Share, ...] = ()
     #: Where it's first written, to fund a tier in that order.
-    position: int = 0
+    position: tuple[int, int] = (0, 0)
 
     @property
     def is_fund(self) -> bool:
@@ -145,7 +154,7 @@ class LineChange:
     once: bool = False
     ends: bool = False
     share: Share | None = None
-    position: int = 0
+    position: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
@@ -223,7 +232,9 @@ class Budget:
                 else:
                     lines[change.name] = replace(line, **change.values)
         for change in due_once:
-            if change.name in lines:
+            if change.name in lines and change.share:
+                lines[change.name] = lines[change.name].with_share(change.share)
+            elif change.name in lines:
                 lines[change.name] = replace(lines[change.name], **change.values)
         return sorted(
             lines.values(), key=lambda line: (line.tier, line.order, line.position)
@@ -305,7 +316,7 @@ def _parse_value(key: str, value: Any, currency: str) -> Any:
         if not isinstance(value, datetime.date):
             raise ValueError("'due' must be a date, without quotes")
         return value
-    if key in ("carry", "overflow"):
+    if key in ("carry", "overflow", "once"):
         if not isinstance(value, bool):
             raise ValueError(f"'{key}' must be TRUE or FALSE")
         return value
@@ -350,6 +361,29 @@ def _check_line(line: Line) -> list[str]:
     return problems
 
 
+def _parse_number(text: str) -> Decimal:
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        raise ValueError(f"'order' must be a number, not '{text}'") from None
+
+
+def _own_row(line: Line | None, rows: Sequence[Row]) -> Row | None:
+    """
+    Find which of a table's rows for a line is for the line itself.
+
+    The others are shares, as is a single row in a tier that already has one.
+    """
+    if not line:
+        return rows[0]
+    for row in rows:
+        if row.tier in (None, line.tier):
+            return row
+    shared = {share.tier for share in line.shares}
+    # it moves to a tier that it's not in yet
+    return next((row for row in rows if row.tier not in shared), None)
+
+
 class _Reader:
     """Holds what the steps of ``read_budgets`` share."""
 
@@ -359,9 +393,14 @@ class _Reader:
         self.budgets: dict[str, Budget] = {}
         self.errors: list[BudgetError] = []
         #: Where each directive is in the ledger, by ``id``.
-        self.positions: dict[int, int] = {}
+        self.positions: dict[int, tuple[int, int]] = {}
+        #: The directives made from the rows of tables, by ``id``.
+        self.from_rows: dict[int, Custom] = {}
 
     def error(self, entry: Custom, message: str) -> None:
+        if id(entry) in self.from_rows:
+            name = f"'{entry.values[1].value}'"
+            message = message if name in message else f"{name}: {message}"
         self.errors.append(BudgetError(entry.meta, f"Budget: {message}", entry))
 
     def kind(self, entry: Custom) -> str | None:
@@ -382,6 +421,7 @@ class _Reader:
             wanted = {
                 "start": "nothing",
                 "tier": "the tier's number, without quotes",
+                "table": "the table, in quotes",
                 "note": "the text of the note",
                 "add": "a line's name and an amount",
                 "reduce": "a line's name and an amount",
@@ -468,7 +508,105 @@ class _Reader:
             )
         )
 
-    def share(self, entry: Custom, budget: Budget) -> None:
+    def table(self, entry: Custom, budget: Budget) -> None:
+        """Read a table, as if each row were a directive of its own."""
+        settings = self.values(entry, TABLE_KEYS, budget.currency, extra=("comment",))
+        once = settings.get("once", False)
+        table = parse_table(entry.values[1].value)
+        for offset, message in table.problems:
+            meta = {**entry.meta, "lineno": entry.meta["lineno"] + offset}
+            self.errors.append(BudgetError(meta, f"Budget: {message}", entry))
+        # only the changes so far, without any that are for one period
+        latest = budget.lines(datetime.date.max, datetime.date.max)
+        lines = {line.name: line for line in latest}
+        rows: dict[str, list[Row]] = {}
+        for row in table.rows:
+            rows.setdefault(row.name, []).append(row)
+        for name, group in rows.items():
+            own = _own_row(lines.get(name), group)
+            for row in sorted(group, key=lambda row: row is not own):
+                self.row(entry, budget, row, lines.get(name), row is own, once)
+            tiers = [row.tier for row in group]
+            if len(set(tiers)) < len(tiers):
+                self.error(entry, f"'{name}' is in the same tier of a table twice")
+
+    def row(
+        self,
+        entry: Custom,
+        budget: Budget,
+        row: Row,
+        line: Line | None,
+        is_own: bool,
+        once: bool,
+    ) -> None:
+        """
+        Turn a row into a directive, and read that.
+
+        Args:
+            entry: The table.
+            budget: The table's budget.
+            row: The row.
+            line: How the line was before the table, if there was one.
+            is_own: Whether the row is for the line, and not a share.
+            once: Whether it's for a single period.
+        """
+        cells = row.cells
+        meta: dict[str, Any] = {
+            "filename": entry.meta.get("filename"),
+            "lineno": entry.meta["lineno"] + row.offset,
+        }
+        kind = ("adjust" if once else "line") if is_own else "share"
+        made = Custom(meta, entry.date, DIRECTIVE, [Value(kind), Value(row.name)])
+        self.from_rows[id(made)] = made
+        index, _ = self.positions[id(entry)]
+        self.positions[id(made)] = (index, row.offset)
+
+        if row.tier:
+            meta["tier"] = Decimal(row.tier)
+        if "comment" in cells:
+            meta["comment"] = cells["comment"]
+        is_ending = cells.get("budget", "").casefold() == END
+        try:
+            if "order" in cells:
+                meta["order"] = _parse_number(cells["order"])
+            if is_ending:
+                meta["percent"] = Decimal()
+            elif "budget" in cells:
+                meta |= parse_budget(cells["budget"])
+            if "target" in cells:
+                meta |= parse_target(cells["target"], entry.date.year)
+        except ValueError as error:
+            self.error(made, str(error))
+            return
+
+        if not is_own:
+            extra = sorted(cells.keys() - {"budget", "order", "comment"})
+            if extra:
+                self.error(made, f"put its {' and '.join(extra)} in its own tier")
+            if cells.get("budget", SUGGESTED).casefold() == SUGGESTED:
+                self.error(made, f"say what it gets from tier {row.tier}")
+            self.share(made, budget, once)
+        elif is_ending:
+            if once:
+                self.error(made, "a line can't end for one period; budget 0 instead")
+            kind = "end"
+            for key in ("tier", "order", "percent"):
+                meta.pop(key, None)
+            self.change(made, kind, budget)
+        else:
+            for key in ("accounts", "asset"):
+                if key in cells:
+                    is_none = cells[key].casefold() == "none"
+                    meta[key] = None if is_none else cells[key]
+            if "type" in cells:
+                meta["type"] = cells["type"].casefold()
+            elif "type" not in meta and (not line or "target" in cells):
+                accounts = meta.get("accounts", line and line.accounts)
+                meta["type"] = "expense" if accounts else "savings"
+            self.change(made, kind, budget)
+        self.note(made, kind, budget)
+
+    def share(self, entry: Custom, budget: Budget, once: bool = False) -> None:
         name = entry.values[1].value
         values = self.values(entry, SHARE_KEYS, budget.currency, extra=("comment",))
         if "tier" not in entry.meta:
@@ -477,7 +615,9 @@ class _Reader:
             self.error(entry, "a \"share\" needs an 'amount', 'percent' or 'overflow'")
         position = self.positions[id(entry)]
         share = Share(**{"tier": 0, **values}, position=position)
-        budget.changes.append(LineChange(entry.date, name, {}, entry, share=share))
+        budget.changes.append(
+            LineChange(entry.date, name, {}, entry, once=once, share=share)
+        )
 
     def tier(self, entry: Custom, budget: Budget) -> None:
         values = self.values(entry, TIER_KEYS, budget.currency, extra=("comment",))
@@ -511,7 +651,9 @@ class _Reader:
             text, line = entry.values[1].value, entry.meta.get("line")
         else:
             text = entry.meta.get("comment")
-            line = entry.values[1].value if len(entry.values) > 1 else None
+            line = None
+            if len(entry.values) > 1 and kind != "table":
+                line = entry.values[1].value
             if kind == "tier":
                 line = f"Tier {line}"
         if text:
@@ -562,14 +704,14 @@ def read_budgets(
             if kind:
                 found.append((entry, kind))
 
-    reader.positions = {id(entry): index for index, (entry, _) in enumerate(found)}
+    reader.positions = {id(entry): (index, 0) for index, (entry, _) in enumerate(found)}
 
     # Beancount orders a day's directives by line number, even across files. So
     # that it doesn't matter how a budget is split up, take the kinds in turn.
     for entry, kind in found:
         if kind == "start":
             reader.start(entry)
-    rank = {"line": 0, "share": 1, "end": 2, "adjust": 3}
+    rank = {"line": 0, "share": 1, "end": 2, "table": 3, "adjust": 4}
     belongs = [(entry, kind, reader.budget(entry)) for entry, kind in found]
     for entry, kind, budget in sorted(
         (item for item in belongs if item[2] and item[1] in rank),
@@ -577,6 +719,8 @@ def read_budgets(
     ):
         if kind == "share":
             reader.share(entry, budget)
+        elif kind == "table":
+            reader.table(entry, budget)
         else:
             reader.change(entry, kind, budget)
     for entry, kind, budget in belongs:

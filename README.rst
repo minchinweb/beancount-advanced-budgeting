@@ -61,16 +61,17 @@ and put your budget in ``budget.bean``:
 
    2026-01-01 custom "advanced-budget" "start"
 
-   2026-01-01 custom "advanced-budget" "line" "Rent"
-     tier: 1
-     amount: 1400.00 CAD
-     accounts: "Expenses:Rent"
+   2026-01-01 custom "advanced-budget" "table" "
+     Line | Budget   | Accounts
 
-   2026-01-01 custom "advanced-budget" "line" "Fun"
-     tier: 2
-     amount: 50.00 CAD
-     percent: 10
-     accounts: "Expenses:Fun, Expenses:Restaurants"
+     # Tier 1
+     Rent | 1400     | Expenses:Rent
+
+     # Tier 2
+     Fun  | 50 + 10% | Expenses:Fun, Expenses:Restaurants
+   "
+
+or write only the ``"start"``, and fill in the table on Fava's *Budget* page.
 
 The plugin only reports mistakes in the budget; it never changes your entries.
 The budget is on Fava's *Budget* page. There is a complete one to try in
@@ -79,10 +80,84 @@ The budget is on Fava's *Budget* page. There is a complete one to try in
 (The directives are called ``"advanced-budget"`` because Fava already uses
 ``"budget"`` for its own, simpler, budgets.)
 
+Tables
+------
+
+A table has a row for each line of the budget. Put the rows under a heading for their
+tier. The columns can be in any order, and you can leave out those you don't need;
+without the first row, they're the first five of these:
+
+============  ================================================================
+Column        What to write
+============  ================================================================
+``Line``      The line's name
+``Budget``    ``1400``, ``10%`` (of what reaches the tier), ``50 + 10%``,
+              ``rest`` (see `Whatever Is Left`_) or ``suggested``
+``Accounts``  Where the money is spent, with commas between them
+``Target``    ``9000``, ``9000 by 2027-06-01``, ``600/year`` or
+              ``1140/year Jun 15``. Amounts can have a currency: ``1000 USD``
+``Asset``     The account that should hold the money
+``Type``      Only for what the other columns don't say. A line with a target is
+              a target or annual fund, one with accounts is an expense, and any
+              other is savings
+``Order``     To fund it before or after its place in the table
+``Comment``   A note to show with the period
+============  ================================================================
+
+`Lines`_ explains what these do. Rows that start with ``;`` are comments. A line that's
+in two tiers of a table is paid for by both, and the first is its own (see `One Line,
+Several Tiers`_).
+
+To change the budget, write another table with only what changes. An empty cell leaves
+things as they were; ``none`` takes away a target, an asset or accounts:
+
+.. code-block:: beancount
+
+   ; July and onwards
+   2026-07-01 custom "advanced-budget" "table" "
+     Line      | Budget | Comment
+     Groceries | 625    | Prices are up
+     Gym       | end
+   "
+
+   ; March only
+   2026-03-01 custom "advanced-budget" "table" "
+     Groceries | 750
+   "
+     once: TRUE
+
+A row in another tier moves the line there. If the line already gets a share from that
+tier, the row changes the share instead.
+
+**To drop a line**, budget ``end``. From that period on, it's gone, along with a fund's
+balance. That's not the same as ``0``, which keeps the line but gives it nothing: a fund
+keeps its balance and its place, and anything spent on an expense line is over budget.
+
+Editing in Fava
+---------------
+
+At the top of the *Budget* page, choose what to edit:
+
+- *From a date on* shows the whole budget as it is in that period. Change what you like,
+  and only the changes are written, as a new table. The date can be in the future.
+- *For one period only* does the same, with ``once: TRUE``.
+- *The table of* a date changes a table that you already have, and keeps its comments.
+
+The links beside the title go to the table before or after this one or, if you're editing
+the whole budget, to the closest periods that change it.
+
+You can paste rows from a spreadsheet. In *Accounts* and *Asset*, type any part of an
+account's name to find it: Enter or Tab takes the one that's picked, and the arrow keys
+pick another. After a comma, it starts on the next account. New tables go at the end of the file with your
+latest one. If there's a mistake, or the budget has changed since you opened the page,
+it tells you and writes nothing. Lines written with ``"line"`` can be changed too, as the
+new table comes after them. In ``--read-only`` mode, nothing can be saved.
+
 Directives
 ----------
 
-Each is written ``DATE custom "advanced-budget"``, followed by:
+Tables are the quickest way to write a budget, but each row can also be a directive of
+its own, and you can use both. Each is written ``DATE custom "advanced-budget"``, followed by:
 
 ==============================  ==============================================
 Directive                       Meaning
@@ -90,6 +165,7 @@ Directive                       Meaning
 ``"start"``                     Begins the budget, and holds its settings
 ``"tier" 2``                    Says how a tier shares out its money, from this
                                 period on
+``"table" "..."``               Adds or changes many lines (see `Tables`_)
 ``"line" "Name"``               Adds a line, or changes it from this period on
 ``"share" "Name"``              Gives a line money from another tier too, from
                                 this period on
@@ -429,6 +505,6 @@ Working on This Package
    uv run invoke check
    uv run fava examples/example.beancount
 
-``config.py`` reads the directives, ``periods.py`` handles dates, and
-``engine.py`` does the arithmetic. ``charts.py`` and ``flow.py`` lay out the graphs, and
+``config.py`` reads the directives and ``tables.py`` the tables, ``periods.py`` handles
+dates, and ``engine.py`` does the arithmetic. ``editor.py`` writes tables to the ledger. ``charts.py`` and ``flow.py`` lay out the graphs, and
 ``plugin.py`` and ``fava_ext.py`` connect it all to Beancount and Fava.

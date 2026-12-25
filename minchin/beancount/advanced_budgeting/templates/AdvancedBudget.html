@@ -88,6 +88,22 @@
   .budget-income { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em 1em; margin: 1em 0; }
   .budget-income input[type="range"] { flex: 0 1 24em; }
   .budget-progress { display: flex; align-items: center; gap: 0.75em; }
+  .budget-editor { max-width: none; }
+  .budget-editor td { padding: 0; }
+  .budget-editor input { field-sizing: content; min-width: 100%; box-sizing: border-box; padding: 0.4em; border: 0; }
+  .budget-editor select { width: 100%; padding: 0.4em 0.2em; color: inherit; background: transparent; border: 0; }
+  .budget-editor input[readonly] { opacity: 0.7; }
+  .budget-editor .buttons { white-space: nowrap; }
+  .budget-editor tr.new-tier td { border-top: 3px solid var(--text-color-lighter, gray); }
+  #budget-choices { position: fixed; z-index: 10; max-height: 16em; margin: 0; padding: 0; overflow-y: auto; list-style: none; color: var(--text-color); background: var(--background, white); border: 1px solid var(--text-color-lighter, gray); box-shadow: 0 2px 8px rgb(0 0 0 / 25%); }
+  #budget-choices li { margin: 0; padding: 0.3em 0.6em; cursor: pointer; }
+  #budget-choices li[aria-selected="true"] { color: white; background: var(--link-color, #1f66a6); }
+  .budget-help { max-width: 80em; }
+  .budget-help th, .budget-help td { text-align: left; vertical-align: top; white-space: normal; }
+  .budget-help dl { display: grid; grid-template-columns: auto 1fr; gap: 0.2em 1em; margin: 0; }
+  .budget-help dd { margin: 0; }
+  .budget-help code { white-space: nowrap; }
+  #budget-edit-error { white-space: pre-line; }
   .budget-key { display: inline-block; width: 0.8em; height: 0.8em; margin: 0 0.3em 0 1em; }
 </style>
 
@@ -115,6 +131,159 @@
 </p>
 {% endif %}
 
+{% if view.editor or view.editor_error %}
+{% macro edit_link(other) %}{{ url_for('extension_report', extension_name=extension.name, budget=budget.name, edit=other.target, from=other.date|string) }}{% endmacro %}
+<div class="budget-nav">
+  {% if view.edit_previous %}<a class="budget-leave" title="The {{ "table" if view.editor.entry else "change" }} before this" href="{{ edit_link(view.edit_previous) }}">&larr; {{ view.edit_previous.label }}</a>{% endif %}
+  <h2>Edit the Budget{% if view.editor %}: {{ view.editor.title }}{% endif %}</h2>
+  {% if view.edit_next %}<a class="budget-leave" title="The {{ "table" if view.editor.entry else "change" }} after this" href="{{ edit_link(view.edit_next) }}">{{ view.edit_next.label }} &rarr;</a>{% endif %}
+</div>
+<p class="budget-notice" id="budget-unsaved" role="alert" hidden>You have changes that aren't saved. Do that again to leave without them.</p>
+{% if view.editor_error %}<p class="budget-notice">{{ view.editor_error }}</p>{% endif %}
+{% endif %}
+<form class="budget-income budget-leave" method="get" action="{{ url_for('extension_report', extension_name=extension.name) }}">
+  <input type="hidden" name="budget" value="{{ budget.name }}">
+  <label>{{ "Edit something else:" if view.editor else "Edit the budget:" }}
+    <select name="edit">
+      {% set wanted = request.args.get("edit") %}
+      <option value="new">from a date on</option>
+      <option value="once"{% if wanted == "once" %} selected{% endif %}>for one period only</option>
+      {% for key, label in view.tables %}<option value="{{ key }}"{% if wanted == key %} selected{% endif %}>the table of {{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Date: <input type="date" name="from" required value="{{ view.edit_from }}"></label>
+  <button type="submit">Open</button>
+</form>
+{% if view.editor %}
+{% set columns = [("tier", "Tier", 3), ("line", "Line", 18), ("budget", "Budget", 12), ("accounts", "Accounts", 24), ("target", "Target", 20), ("asset", "Asset", 16), ("type", "Type", 7), ("order", "Order", 4), ("comment", "Comment", 16)] %}
+{% macro grid_row(row, index) %}
+  <tr{% if index is not none %} data-index="{{ index }}"{% endif %}>
+    {% for key, title, size in columns %}
+    {% set value = (row.tier or "") if key == "tier" else row.name if key == "line" else row.cells.get(key, "") %}
+    {% if key == "type" %}
+    <td><select name="type" aria-label="Type">
+      {% for kind in ("", "expense", "savings", "target", "annual") %}<option value="{{ kind }}"{% if kind == value|lower %} selected{% endif %}>{{ kind }}</option>{% endfor %}
+    </select></td>
+    {% else %}
+    <td><input type="text" name="{{ key }}" size="{{ size }}" aria-label="{{ title }}" value="{{ value }}"
+      {%- if key == "line" and index is not none and not view.editor.entry %} readonly title="Its history goes by its name. To rename it, take it out and add another."{% endif %}
+      {%- if key in view.choices %} autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="budget-choices"{% endif %}></td>
+    {% endif %}
+    {% endfor %}
+    <td class="buttons">{% if view.editor.entry %}<button type="button" class="up" title="Move it up">&uarr;</button>{% endif %}<button type="button" class="remove" title="Take it out">&times;</button></td>
+  </tr>
+{% endmacro %}
+<p>
+  {%- if view.editor.entry %}This is the table as it's written, so an empty cell changes nothing.
+  {%- else %}This is the whole budget. Only what you change is written, as a table dated {{ view.editor.date }}{% if view.editor.target == "once" %} for that period alone{% endif %}.
+  {%- endif %} You can paste rows from a spreadsheet. In Accounts and Asset, type any part of an account's name to find it.</p>
+<div class="budget-scroll">
+<table class="budget-table budget-editor" data-url="{{ url_for('extension_report', extension_name=extension.name).split('?')[0] }}save" data-done="{{ url_for('extension_report', extension_name=extension.name, budget=budget.name) }}" data-budget="{{ budget.name }}" data-edit="{{ view.editor.target }}" data-from="{{ view.edit_from }}" data-version="{{ view.editor.version }}">
+  <thead><tr>{% for _, title, _ in columns %}<th>{{ title }}</th>{% endfor %}<th></th></tr></thead>
+  <tbody>{% for row in view.editor.rows %}{{ grid_row(row, loop.index0) }}{% endfor %}</tbody>
+</table>
+</div>
+<template id="budget-new-row">{{ grid_row({"tier": "", "name": "", "cells": {}}, none) }}</template>
+<ul id="budget-choices" role="listbox" aria-label="Accounts" data-choices="{{ view.choices|tojson|forceescape }}" hidden></ul>
+<p class="budget-notice" id="budget-edit-error" role="alert" hidden></p>
+<p><button type="button" id="budget-add">Add a line</button> <button type="button" id="budget-save">Save</button> <a href="{{ url_for('extension_report', extension_name=extension.name, budget=budget.name) }}">Cancel</a></p>
+<details open><summary>What to write in each column</summary>
+{% set is_table = view.editor.entry is not none %}
+<table class="budget-table budget-help">
+  <thead><tr><th>Column</th><th>What it does</th><th>What you can write</th><th>If it's empty</th></tr></thead>
+  <tbody>
+    <tr>
+      <th>Tier</th>
+      <td>When the line gets its money. Tier 1 is paid first, and what it doesn't use goes on to tier 2, and so on. To have two tiers pay for a line, add it a second time, in the other tier, with only a Budget.</td>
+      <td>A whole number, 1 or more</td>
+      <td>{% if is_table %}A line you already have stays in its tier; a new one is in tier 1{% else %}A new line is in tier 1{% endif %}</td>
+    </tr>
+    <tr>
+      <th>Line</th>
+      <td>The line's name. Its history and balance go by this{% if not is_table %}, so you can't change it here: take the line out and add another{% endif %}.</td>
+      <td>Any text without <code>|</code></td>
+      <td>Every line needs a name</td>
+    </tr>
+    <tr>
+      <th>Budget</th>
+      <td>How much it gets each period.</td>
+      <td>
+        <dl>
+          <dt><code>1400</code></dt><dd>a fixed amount, in {{ budget.currency }}</dd>
+          <dt><code>10%</code></dt><dd>a share of all the money that reaches the tier</dd>
+          <dt><code>50 + 10%</code></dt><dd>both</dd>
+          <dt><code>rest</code></dt><dd>whatever the tier's other lines leave</dd>
+          <dt><code>suggested</code></dt><dd>what it takes to reach the target in time</dd>
+          <dt><code>0</code></dt><dd>nothing for now, but keep the line and its balance</dd>
+          <dt><code>end</code></dt><dd>drop the line from this date on{% if is_table %}. (&times; only takes the row out of this table){% else %}, as &times; does{% endif %}</dd>
+        </dl>
+      </td>
+      <td>{% if is_table %}Stays as it was. {% endif %}A {{ "new " if is_table }}line with a target gets what's suggested, or all it can get if there's no date. Other lines need a budget</td>
+    </tr>
+    <tr>
+      <th>Accounts</th>
+      <td>Where the money is spent. Each account includes everything beneath it. If two lines fit, the one that names the account most closely gets it.</td>
+      <td>
+        <dl>
+          <dt><code>Expenses:Food</code></dt><dd>one account</dd>
+          <dt><code>Expenses:Food, Expenses:Fun</code></dt><dd>several, with commas</dd>
+          <dt><code>Expenses:*:Gifts</code></dt><dd><code>*</code> stands for any name</dd>
+          {% if is_table %}<dt><code>none</code></dt><dd>take them away</dd>{% endif %}
+        </dl>
+      </td>
+      <td>{% if is_table %}Stays as it was. {% endif %}Savings and one-time targets don't need any; expenses and yearly targets do</td>
+    </tr>
+    <tr>
+      <th>Target</th>
+      <td>How much to set aside. This makes the line a fund, which keeps its balance from one period to the next. A yearly target refills every year; the others fill up once.</td>
+      <td>
+        <dl>
+          <dt><code>9000</code></dt><dd>save up this much</dd>
+          <dt><code>9000 by 2027-06-01</code></dt><dd>and have it by then</dd>
+          <dt><code>600/year</code></dt><dd>what a calendar year costs</dd>
+          <dt><code>1140/year Jun 15</code></dt><dd>a bill that's due then each year</dd>
+          <dt><code>1000 USD</code></dt><dd>any of these can be in another currency</dd>
+          {% if is_table %}<dt><code>none</code></dt><dd>take it away</dd>{% endif %}
+        </dl>
+      </td>
+      <td>{{ "Stays as it was" if is_table else "There's no target" }}</td>
+    </tr>
+    <tr>
+      <th>Asset</th>
+      <td>The account that should hold the money until it's spent. The page then checks that it's there. Several lines can share one.</td>
+      <td>One account, such as <code>Assets:Savings</code>{% if is_table %}, or <code>none</code> to take it away{% endif %}</td>
+      <td>{{ "Stays as it was" if is_table else "It isn't checked" }}</td>
+    </tr>
+    <tr>
+      <th>Type</th>
+      <td>What kind of line it is. You can usually leave it blank, as the other columns show it.</td>
+      <td>
+        <dl>
+          <dt><code>expense</code></dt><dd>starts fresh each period</dd>
+          <dt><code>savings</code></dt><dd>keeps its balance, with no target. Write this for savings that you spend from Accounts</dd>
+          <dt><code>target</code>, <code>annual</code></dt><dd>what a Target makes it</dd>
+        </dl>
+      </td>
+      <td>With a target, it's that kind of fund. Otherwise it's an expense if it has accounts, and savings if it doesn't</td>
+    </tr>
+    <tr>
+      <th>Order</th>
+      <td>Which lines in a tier are paid first, if there isn't enough for all of them.</td>
+      <td>Any number, such as <code>-1</code> or <code>2</code>. Lower ones go first</td>
+      <td>{% if is_table %}Stays as it was. A new line has {% endif %}<code>0</code>. Lines with the same number go in the order they're written</td>
+    </tr>
+    <tr>
+      <th>Comment</th>
+      <td>A note to show with the period.</td>
+      <td>Any text without <code>|</code></td>
+      <td>There's no note</td>
+    </tr>
+  </tbody>
+</table>
+</details>
+{% endif %}
+
+{% if not view.editor %}
 {% if not period %}
 <p>The budget has nothing in the dates you've filtered to, or hasn't started yet (it starts on {{ budget.start }}).</p>
 {% else %}
@@ -310,5 +479,6 @@
     {% endfor %}
   </tbody>
 </table>
+{% endif %}
 {% endif %}
 {% endif %}

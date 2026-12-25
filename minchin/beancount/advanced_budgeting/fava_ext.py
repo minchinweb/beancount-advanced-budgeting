@@ -9,14 +9,34 @@ Load it with
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
 
 from fava.context import g
-from fava.ext import FavaExtensionBase
+from fava.ext import FavaExtensionBase, extension_endpoint
+from fava.helpers import FavaAPIError
 from flask import request
 
 from .charts import Chart, FundCharts, charts, fund_charts
-from .config import Budget, BudgetError
+from .config import Budget, BudgetError, read_budgets
+from .editor import (
+    STALE,
+    EditError,
+    Editor,
+    Link,
+    account_choices,
+    check,
+    file_for,
+    is_own_page,
+    list_tables,
+    neighbours,
+    new_text,
+    open_editor,
+    table_label,
+    write,
+)
 from .engine import LineResult, PeriodResult, compute
 from .flow import FlowChart, flow_chart, most_income
 
@@ -47,6 +67,17 @@ class View:
     #: The latest periods, newest first, and how each line did in them.
     compared: list[PeriodResult] = field(default_factory=list)
     comparison: dict[str, list[LineResult | None]] = field(default_factory=dict)
+    #: The tables that can be edited: their IDs, and when they start.
+    tables: list[tuple[str, str]] = field(default_factory=list)
+    #: The first day to change, in the editor's form.
+    edit_from: datetime.date | None = None
+    editor: Editor | None = None
+    #: What to edit before and after this.
+    edit_previous: Link | None = None
+    edit_next: Link | None = None
+    #: The accounts to offer in its cells, by column.
+    choices: dict[str, list[str]] = field(default_factory=dict)
+    editor_error: str = ""
 
 
 def compare(periods: list[PeriodResult]) -> dict[str, list[LineResult | None]]:
@@ -65,6 +96,14 @@ def parse_income(text: str | None) -> Decimal | None:
     return number if number.is_finite() and 0 <= number < 10**12 else None
 
 
+def parse_date(text: Any) -> datetime.date | None:
+    """Read a date; ``None`` if it isn't one."""
+    try:
+        return datetime.date.fromisoformat(str(text))
+    except ValueError:
+        return None
+
+
 class AdvancedBudget(FavaExtensionBase):
     """Adds the "Budget" page."""
 
@@ -81,6 +120,7 @@ class AdvancedBudget(FavaExtensionBase):
         wanted = request.args.get("budget")
         index = view.names.index(wanted) if wanted in view.names else 0
         view.budget = result.budgets[index].budget
+        self.view_editor(view, result.budgets[index].periods)
 
         dates = g.filtered.date_range
         view.periods = [
@@ -110,3 +150,61 @@ class AdvancedBudget(FavaExtensionBase):
             view.most_income = max(most_income(view.periods), expected or Decimal())
         view.flow = flow_chart(view.period, view.most_income)
         return view
+
+    def view_editor(self, view: View, periods: list[PeriodResult]) -> None:
+        """Get the editor's part of the page ready."""
+        entries = self.ledger.all_entries
+        view.tables = [
+            (key, table_label(entry))
+            for key, entry in list_tables(entries, view.budget)
+        ]
+        view.edit_from = (
+            parse_date(request.args.get("from"))
+            or parse_date(request.args.get("period"))
+            or (periods[-1].start if periods else view.budget.start)
+        )
+        target = request.args.get("edit")
+        if target:
+            try:
+                view.editor = open_editor(entries, view.budget, target, view.edit_from)
+                view.edit_previous, view.edit_next = neighbours(
+                    entries, view.budget, view.editor, view.edit_from
+                )
+                view.choices = account_choices(
+                    entries, self.ledger.options, view.editor.date
+                )
+            except EditError as error:
+                view.editor_error = str(error)
+
+    @extension_endpoint("save", ["POST"])
+    def save(self) -> tuple[dict[str, Any], int]:
+        """Write the editor's table to the ledger."""
+        # another website can't send JSON here without the browser asking us first
+        if not request.is_json or not is_own_page(request.headers, request.host):
+            return {"error": "This can only be used from Fava's own page."}, 403
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return {"error": "The request wasn't readable."}, 400
+        # Fava can take a moment to notice a change made in another program
+        self.ledger.load_file()
+        entries, options = self.ledger.all_entries, self.ledger.options
+        budgets, _ = read_budgets(entries, options)
+        budget = next(
+            (item for item in budgets if item.name == data.get("budget")), None
+        )
+        date = parse_date(data.get("from"))
+        try:
+            if not budget or not date:
+                raise EditError(STALE)
+            editor = open_editor(entries, budget, str(data.get("edit")), date)
+            if editor.version != data.get("version"):
+                raise EditError(STALE)
+            text = new_text(editor, data.get("rows"))
+            check(entries, options, editor, budget, text)
+            path = Path(file_for(entries, editor, budget))
+            source, digest = self.ledger.file.get_source(path)
+            source = write(source, editor, budget, text)
+            self.ledger.file.set_source(path, source, digest)
+        except (EditError, FavaAPIError, OSError) as error:
+            return {"error": str(error)}, 400
+        return {"saved": str(path)}, 200

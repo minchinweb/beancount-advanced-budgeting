@@ -3,87 +3,52 @@
 
 2026-01-01 custom "advanced-budget" "start"
 
-; Three of the funds below are kept in one savings account (`asset`).
+; Three of these funds are kept in one savings account (`Asset`), and two tiers pay for
+; the car.
+2026-01-01 custom "advanced-budget" "table" "
+  Line              | Budget      | Accounts           | Target                | Asset
 
-; Tier 1: what it takes to live
-2026-01-01 custom "advanced-budget" "line" "Rent"
-  tier: 1
-  amount: 1400.00 CAD
-  accounts: "Expenses:Rent"
+  # Tier 1: what it takes to live
+  Rent              | 1400.00     | Expenses:Rent
+  Groceries         | 600.00      | Expenses:Groceries
+  House insurance   |             | Expenses:Insurance | 1140.00/year Jun 15   | Assets:Savings
 
-2026-01-01 custom "advanced-budget" "line" "Groceries"
-  tier: 1
-  amount: 600.00 CAD
-  accounts: "Expenses:Groceries"
+  # Tier 2: worth having, when there's money
+  Christmas gifts   |             | Expenses:Gifts     | 600.00/year           | Assets:Savings
+  Fun               | 50.00 + 10% | Expenses:Fun
+  Vacation          |             | Expenses:Travel    | 1500.00 by 2026-08-01 | Assets:Savings
+  Car replacement   | 200.00      |                    | 20000.00
 
-2026-01-01 custom "advanced-budget" "line" "House insurance"
-  tier: 1
-  type: "annual"
-  target: 1140.00 CAD
-  due: 2026-06-15
-  accounts: "Expenses:Insurance"
-  asset: "Assets:Savings"
-
-; Tier 2: worth having, when there's money
-2026-01-01 custom "advanced-budget" "line" "Christmas gifts"
-  tier: 2
-  type: "annual"
-  target: 600.00 CAD
-  accounts: "Expenses:Gifts"
-  asset: "Assets:Savings"
-
-2026-01-01 custom "advanced-budget" "line" "Fun"
-  tier: 2
-  amount: 50.00 CAD
-  percent: 10
-  accounts: "Expenses:Fun"
-
-2026-01-01 custom "advanced-budget" "line" "Vacation"
-  tier: 2
-  type: "target"
-  target: 1500.00 CAD
-  due: 2026-08-01
-  accounts: "Expenses:Travel"
-  asset: "Assets:Savings"
-
-; Two tiers pay for this one: 200.00 here, and then a share of tier 3
-2026-01-01 custom "advanced-budget" "line" "Car replacement"
-  tier: 2
-  type: "target"
-  target: 20000.00 CAD
-  amount: 200.00 CAD
-
-; The next trip is priced in US dollars, so its target follows the exchange rate
-2026-09-01 custom "advanced-budget" "line" "Trip to Boston"
-  tier: 2
-  type: "target"
-  target: 1000.00 USD
-  due: 2027-05-01
-
-; Tier 3: everything else
-2026-01-01 custom "advanced-budget" "share" "Car replacement"
-  tier: 3
-  percent: 20
-
-2026-01-01 custom "advanced-budget" "line" "Long-term savings"
-  tier: 3
-  type: "savings"
-  overflow: TRUE
+  # Tier 3: everything else
+  Car replacement   | 20%
+  Long-term savings | rest
+"
 
 ; Half of the insurance was already set aside when this budget began.
 2026-01-01 custom "advanced-budget" "add" "House insurance" 570.00 CAD
 
 ; March only
-2026-03-01 custom "advanced-budget" "adjust" "Groceries"
-  amount: 750.00 CAD
-  comment: "Hosting Easter"
+2026-03-01 custom "advanced-budget" "table" "
+  Line      | Budget | Comment
+  Groceries | 750.00 | Hosting Easter
+"
+  once: TRUE
 
 ; July onwards
-2026-07-01 custom "advanced-budget" "line" "Groceries"
-  amount: 625.00 CAD
-  comment: "Prices are up"
+2026-07-01 custom "advanced-budget" "table" "
+  Line      | Budget | Comment
+  Groceries | 625.00 | Prices are up
+"
 
 2026-08-31 custom "advanced-budget" "clear" "Vacation"
   comment: "The trip is over; the rest stays in chequing"
+
+; The next trip is priced in US dollars, so its target follows the exchange rate
+2026-09-01 custom "advanced-budget" "table" "
+  Line           | Budget | Target
+
+  # Tier 2
+  Trip to Boston |        | 1000.00 USD by 2027-05-01
+"
 
 2026-04-02 custom "advanced-budget" "note" "Slow month: one client paid late"
