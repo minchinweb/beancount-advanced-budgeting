@@ -92,7 +92,7 @@ exclude = [
 ]
 
 [tool.setuptools.package-data]
-"minchin.beancount.advanced_budgeting" = ["templates/*.html"]
+"minchin.beancount.advanced_budgeting" = ["*.js", "templates/*.html"]
 
 [tool.setuptools.dynamic]
 # this has to be the place the version is located via static analysis, i.e.

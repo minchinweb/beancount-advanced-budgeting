@@ -15,9 +15,10 @@ from fava.context import g
 from fava.ext import FavaExtensionBase
 from flask import request
 
-from .charts import Chart, charts
+from .charts import Chart, FundCharts, charts, fund_charts
 from .config import Budget, BudgetError
 from .engine import LineResult, PeriodResult, compute
+from .flow import FlowChart, flow_chart, most_income
 
 MOST_PERIODS = 36  # in the history and the graphs, or they get too cramped
 MOST_COMPARED = 12  # periods side by side
@@ -37,7 +38,12 @@ class View:
     next: PeriodResult | None = None
     #: The income typed in, if the period is worked out from it.
     expected: Decimal | None = None
+    #: Where the period's money goes.
+    flow: FlowChart | None = None
+    #: The top of the income slider.
+    most_income: Decimal = Decimal()
     charts: list[Chart] = field(default_factory=list)
+    fund_charts: list[FundCharts] = field(default_factory=list)
     #: The latest periods, newest first, and how each line did in them.
     compared: list[PeriodResult] = field(default_factory=list)
     comparison: dict[str, list[LineResult | None]] = field(default_factory=dict)
@@ -63,6 +69,7 @@ class AdvancedBudget(FavaExtensionBase):
     """Adds the "Budget" page."""
 
     report_title = "Budget"
+    has_js_module = True
 
     def view(self) -> View:
         """Work out what the page shows."""
@@ -84,6 +91,7 @@ class AdvancedBudget(FavaExtensionBase):
         if not view.periods:
             return view
         view.charts = charts(view.periods)
+        view.fund_charts = fund_charts(view.periods)
         view.compared = view.periods[: -MOST_COMPARED - 1 : -1]
         view.comparison = compare(view.compared)
         starts = [str(period.start) for period in view.periods]
@@ -98,4 +106,7 @@ class AdvancedBudget(FavaExtensionBase):
             view.expected = expected
             what_if = compute(entries, options, expected_income=expected)
             view.period = what_if.budgets[index].periods[-1]
+        if view.period.is_open:  # one scale for every income, to compare them
+            view.most_income = max(most_income(view.periods), expected or Decimal())
+        view.flow = flow_chart(view.period, view.most_income)
         return view

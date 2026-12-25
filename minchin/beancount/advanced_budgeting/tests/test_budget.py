@@ -9,7 +9,14 @@ import re
 from beancount import loader
 import pytest
 
-from minchin.beancount.advanced_budgeting.charts import charts, tick_values
+from minchin.beancount.advanced_budgeting.charts import (
+    Chart,
+    FundCharts,
+    Mark,
+    charts,
+    fund_charts,
+    tick_values,
+)
 from minchin.beancount.advanced_budgeting.config import match_depth
 from minchin.beancount.advanced_budgeting.engine import (
     LineResult,
@@ -19,6 +26,12 @@ from minchin.beancount.advanced_budgeting.engine import (
     share_out,
 )
 from minchin.beancount.advanced_budgeting.fava_ext import parse_income
+from minchin.beancount.advanced_budgeting.flow import (
+    OVERSPENT,
+    flow_chart,
+    most_income,
+    stages,
+)
 from minchin.beancount.advanced_budgeting.periods import (
     next_period,
     period_start,
@@ -619,10 +632,159 @@ def test_tick_values() -> None:
 
 
 def test_charts() -> None:
-    bars, lines = charts(periods(RENT + REST + earn("2026-01-01", "1500")))
-    assert [series.name for series in bars.series] == ["Income", "Budgeted", "Spent"]
-    assert [mark.value for mark in lines.series[0].marks][0] == 1500
-    assert len(charts(periods(RENT))) == 1
+    [totals] = charts(periods(RENT + REST + earn("2026-01-01", "1500")))
+    assert [series.name for series in totals.series] == ["Income", "Budgeted", "Spent"]
+    assert {series.style for series in totals.series} == {"line"}
+    assert [mark.value for mark in totals.series[0].marks][0] == 1500
+    assert charts([]) == []
+
+
+def tops(fund: FundCharts) -> list[Decimal]:
+    return [chart.ticks[-1][1] for chart in fund.charts]
+
+
+def marks(chart: Chart, name: str) -> list[Mark]:
+    return next(series.marks for series in chart.series if series.name == name)
+
+
+def test_fund_charts() -> None:
+    """All of a fund is on one graph, with close-ups of what's too small to see."""
+    roof = ('type: "target"', "target: 100000 CAD", "amount: 200 CAD")
+    text = line("Roof", *roof, 'accounts: "Expenses:Bills"')
+    text += paper("2026-01-01", "add", "Roof", "50000 CAD")
+    text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
+    text += move("2026-02-20", "Expenses:Bills", "3000")
+    [fund] = fund_charts(periods(text))
+    assert (fund.saved, fund.target) == (50600, 100000)
+    assert tops(fund) == [200, 4000, 100000]
+    names = ["Deposits", "Withdrawals", "On paper", "Target", "Balance"]
+    for chart in fund.charts:
+        assert [series.name for series in chart.series] == names
+    # the months line up, from one copy to the next
+    assert len({tuple(chart.labels) for chart in fund.charts}) == 1
+
+    # with nothing hard to see, there's only one
+    text = line("Trip", 'type: "target"', "target: 900 CAD", "amount: 300 CAD")
+    [fund] = fund_charts(periods(text + earn("2026-01-01", "500")))
+    assert tops(fund) == [1000]
+    assert fund_charts(periods(RENT)) == []
+
+
+def test_fund_chart_directions() -> None:
+    """Up adds to the balance and down takes from it, whatever caused it."""
+    text = line("Bills", *BILLS) + earn("2026-01-01", "500")
+    text += move("2026-01-20", "Expenses:Bills", "40")
+    text += move("2026-02-20", "Expenses:Bills", "-30")
+    found = periods(text)
+    find(found[2], "Bills").funded = D(-60)  # a contribution taken back
+    chart = fund_charts(found)[0].charts[0]
+    zero = next(y for y, value in chart.ticks if value == 0)
+
+    def is_up(mark: Mark) -> bool:
+        assert mark.height > 0
+        assert mark.y == pytest.approx(zero) or mark.y + mark.height <= zero + 0.01
+        return mark.y < zero - 0.01
+
+    january, march = marks(chart, "Deposits")
+    withdrawal, refund = marks(chart, "Withdrawals")
+    assert (is_up(january), is_up(march)) == (True, False)
+    assert (is_up(withdrawal), is_up(refund)) == (False, True)
+    assert (withdrawal.value, refund.value) == (-40, 30)
+
+
+def test_bars_stack() -> None:
+    """A deposit and a refund in the same period don't hide each other."""
+    text = line("Bills", *BILLS) + earn("2026-01-01", "500")
+    text += move("2026-01-20", "Expenses:Bills", "-30")
+    chart = fund_charts(periods(text))[0].charts[0]
+    deposit, refund = marks(chart, "Deposits")[0], marks(chart, "Withdrawals")[0]
+    assert refund.y + refund.height == pytest.approx(deposit.y)
+
+
+@pytest.mark.parametrize(
+    ("text", "settings"),
+    [
+        (earn("2026-01-01", "5000"), ""),
+        (earn("2026-01-01", "600"), ""),
+        ("", ""),
+        # overspending, in a tier and outside the budget
+        (earn("2026-01-01", "1500") + move("2026-01-09", "Expenses:Rent", "1900"), ""),
+        (earn("2026-01-01", "1500") + move("2026-01-09", "Expenses:Food", "1900"), ""),
+        # refunds
+        (move("2026-01-09", "Expenses:Rent", "-70"), ""),
+        (move("2026-01-09", "Expenses:Food", "-70"), ""),
+        (move("2026-01-09", "Expenses:Rent", "80") + earn("2026-01-01", "-50"), ""),
+        # carrying forward, both ways
+        (earn("2026-01-01", "3000"), "  carry: TRUE\n"),
+        (
+            move("2026-01-09", "Expenses:Food", "400") + earn("2026-02-01", "100"),
+            "  carry: TRUE\n",
+        ),
+    ],
+)
+def test_flows_add_up(text: str, settings: str) -> None:
+    """All the money that goes into a tier comes out again."""
+    found = periods(settings + RENT + FUN + text)
+    for period in found:
+        steps = stages(period)
+        for stage in steps:
+            assert all(block.value >= 0 for block in stage.sources + stage.ends)
+            ends = sum(block.value - block.overspent for block in stage.ends)
+            assert all(0 <= block.overspent <= block.value for block in stage.ends)
+            assert stage.value == stage.onward + ends
+        for stage, following in zip(steps, steps[1:]):
+            assert stage.onward == following.arrives
+        chart = flow_chart(period)
+        for block in chart.blocks:
+            if block.label == "right":
+                assert block.filled_in == pytest.approx(block.height)
+            assert block.y + block.height <= chart.height + 0.01
+
+
+def test_flow_chart_says_what_is_short() -> None:
+    rent, food = RENT, line("Food", "amount: 500 CAD", 'accounts: "Expenses:Food"')
+    text = rent + food + earn("2026-01-01", "1200")
+    text += move("2026-01-02", "Expenses:Rent", "1000")
+    text += move("2026-01-02", "Expenses:Food", "200")
+    blocks = {block.name: block for block in flow_chart(periods(text)[0]).blocks}
+    assert (blocks["Food"].value, blocks["Food"].wanted) == (200, 500)
+    assert blocks["Rent"].wanted is None
+    assert OVERSPENT not in blocks
+
+
+def test_flow_chart_has_one_overspent_block() -> None:
+    """A tier that no money reaches shows none, even if its lines were spent from."""
+    text = RENT + FUN + earn("2026-01-01", "700")
+    text += move("2026-01-09", "Expenses:Rent", "1000")
+    text += move("2026-01-09", "Expenses:Fun", "80")
+    text += move("2026-01-09", "Expenses:Food", "20")
+    period = periods(text)[0]
+    chart = flow_chart(period)
+    blocks = {block.name: block for block in chart.blocks}
+    assert (blocks["Tier 1"].value, blocks["Tier 2"].value) == (700, 0)
+    assert (blocks["Rent"].overspent, blocks["Fun"].overspent) == (300, 80)
+    assert [block.value for block in chart.blocks if block.name == OVERSPENT] == [400]
+    assert period.left == -400
+
+
+def test_flow_chart_true_up_is_not_overspending() -> None:
+    """Going over one line is fine, if the tier below can pay for it."""
+    text = RENT + FUN + earn("2026-01-01", "3000")
+    text += move("2026-01-09", "Expenses:Rent", "1100")
+    blocks = {block.name: block for block in flow_chart(periods(text)[0]).blocks}
+    assert OVERSPENT not in blocks
+    assert blocks["Tier 2"].value == 1900
+
+
+def test_flow_charts_can_share_a_scale() -> None:
+    period = periods(RENT + earn("2026-01-01", "1000"))[0]
+    assert flow_chart(period, D(2000)).blocks[0].height == pytest.approx(150)
+    assert flow_chart(period).blocks[0].height == pytest.approx(300)
+
+
+def test_income_slider() -> None:
+    assert most_income(periods(RENT + earn("2026-01-01", "900"))) >= 1000
+    assert most_income([]) == 1000
 
 
 @pytest.mark.parametrize(
@@ -660,7 +822,11 @@ def test_fava_page(tmp_path: Path) -> None:
     assert page.status_code == 200
     assert "Try another income" in page.text
     assert "Trip &lt;b&gt;" in page.text
-    assert page.text.count("<svg") == 2
+    # where it goes, the totals and the trip; graphs have another inside
+    assert page.text.count("<svg") == 5
+    assert 'type="range"' in page.text
+    script = client.get(f"/{slug}/extension_js_module/AdvancedBudget.js")
+    assert "onExtensionPageLoad" in script.text
 
     page = client.get(f"{url}?period={last}").text
     assert "1234" in page
@@ -671,10 +837,39 @@ def test_fava_page(tmp_path: Path) -> None:
     assert re.search(r'class="under" title="Budget: 1000"\s*>\(\+1000\)', page)
     assert "not in the budget" in page
     assert "Try another income" not in page
+    assert "Where It Goes" in page
 
-    assert "as if income were 5432 CAD" in client.get(url + "?income=5,432").text
+    # the slider swaps in this part of the page
+    page = client.get(url + "?income=5,432&partial=true").text
+    assert page.lstrip().startswith("<style>")
+    changes = page.split('id="budget-period"')[1]
+    assert "as if income were 5432 CAD" in changes
+    assert "Income: 5432" in changes
     assert client.get(url + "?income=x&period=x&budget=x").status_code == 200
     assert "nothing in the dates" in client.get(url + "?time=2020").text
+
+
+def test_fava_page_bars_go_past_the_budget(tmp_path: Path) -> None:
+    from fava.application import create_app
+
+    extension = "minchin.beancount.advanced_budgeting.fava_ext"
+    month = datetime.date.today().replace(day=1)
+    path = tmp_path / "main.beancount"
+    path.write_text(
+        ACCOUNTS
+        + f'2020-01-01 custom "fava-extension" "{extension}"\n'
+        + f'{month} custom "advanced-budget" "start"\n'
+        + line("Rent", "amount: 1000", 'accounts: "Expenses:Rent"', on=str(month))
+        + earn(str(month), "2000")
+        + move(str(month), "Expenses:Rent", "1500"),
+        encoding="utf-8",
+    )
+    client = create_app([path], load=True).test_client()
+    slug = client.get("/").headers["Location"].strip("/").split("/")[0]
+    page = client.get(f"/{slug}/extension/AdvancedBudget/").text
+    # the budget is half of the bar's width
+    assert 'class="used" style="width: 50.0%"' in page
+    assert 'class="over" style="left: 50.0%; width: 25.0%"' in page
 
 
 def test_fava_page_without_a_budget(tmp_path: Path) -> None:

@@ -314,7 +314,20 @@ The Budget Page
   was from its budget in brackets, as in Fava's own reports. Hold the mouse over a
   difference to see the budget. For funds, it compares what was put in.
 - *Try another income* shows how a different income would be spread over the
-  current period. Nothing is saved.
+  current period. Move the slider, or type an amount. The chart and the tables under
+  it change; nothing is saved.
+- *Where It Goes* is a chart of the money flowing from your income, through the tiers,
+  to each line. Widths are to scale. Lines that got less than planned are in red.
+  Spending that there was no money for comes from *Tier 0*, and not from the line's own
+  tier, which may have had nothing to give. In the current period, expense lines are
+  drawn with what they're expected to use, as in the true-up.
+- In the worktable, each bar has a mark at 100% of the budget. Overspending goes past
+  it, at the same scale, up to 200%.
+- *Savings* has a graph for each fund: its balance and target as lines, deposits as
+  bars going up, and withdrawals as bars going down. A refund is a withdrawal that goes
+  up. If some of it would be too small to see, such as saving 200 a month towards
+  100,000, close-ups of the same graph come first, with the months lined up. A target
+  fund also shows how much of its target has been saved.
 
 Other Tools
 -----------
@@ -333,5 +346,5 @@ Working on This Package
    uv run fava examples/example.beancount
 
 ``config.py`` reads the directives, ``periods.py`` handles dates, and
-``engine.py`` does the arithmetic. ``charts.py`` lays out the graphs, and
+``engine.py`` does the arithmetic. ``charts.py`` and ``flow.py`` lay out the graphs, and
 ``plugin.py`` and ``fava_ext.py`` connect it all to Beancount and Fava.
