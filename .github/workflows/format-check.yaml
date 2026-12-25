@@ -50,7 +50,7 @@ jobs:
         repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         ref: ${{ github.head_ref || github.ref_name }}
 
-    - uses: astral-sh/setup-uv@v10.3.0
+    - uses: astral-sh/setup-uv@v10.4.2
 
     - name: Set up
       run: |
