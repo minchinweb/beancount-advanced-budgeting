@@ -407,10 +407,26 @@ def test_target_fund() -> None:
     assert funds[-1].closing == 300
 
 
-def test_target_fund_stops_at_the_target() -> None:
-    text = line("Car", 'type: "target"', "target: 700 CAD", "amount: 400 CAD")
-    text += earn("2026-01-01", "500") + earn("2026-02-01", "500")
-    assert [find(month, "Car").funded for month in periods(text)[:2]] == [400, 300]
+@pytest.mark.parametrize(
+    ("budget", "funded"),
+    [
+        # it's what was asked for, so it goes past the target
+        ("amount: 400 CAD", [400, 400, 400]),
+        ("percent: 80", [400, 400, 400]),
+        ("percent-of-income: 80", [400, 400, 400]),
+        ("overflow: TRUE", [500, 500, 500]),
+        # but these stop
+        ("amount: 0 CAD", [0, 0, 0]),
+        ("amount:", [500, 200, 0]),
+        ("due: 2026-02-15", [350, 350, 0]),
+    ],
+)
+def test_target_fund_stops_at_the_target(budget: str, funded: list[int]) -> None:
+    text = line("Car", 'type: "target"', "target: 700 CAD", budget)
+    text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
+    months = periods(text)[:3]
+    assert [find(month, "Car").funded for month in months] == funded
+    assert find(months[-1], "Car").saved == sum(funded)
 
 
 def test_target_fund_is_saved_up_once() -> None:
@@ -423,14 +439,14 @@ def test_target_fund_is_saved_up_once() -> None:
     assert {fund.funded for fund in funds} == {100}
     assert (funds[-1].closing, funds[-1].saved) == (1050, 1200)
 
-    # with an amount instead of a date, it stops in the same place
-    text = text.replace("due: 2026-12-31", "amount: 500 CAD")
+    # without a date, it stops in the same place
+    text = text.replace("due: 2026-12-31", "due:")
     funds = [find(month, "Trip") for month in periods(text)]
     assert [fund.funded for fund in funds] == [500, 500, 200, 0]
 
 
 def test_target_fund_makes_up_for_overspending() -> None:
-    trip = ('type: "target"', "target: 300 CAD", "amount: 300 CAD")
+    trip = ('type: "target"', "target: 300 CAD")
     text = line("Trip", *trip, 'accounts: "Expenses:Fun"')
     text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
     text += move("2026-01-20", "Expenses:Fun", "350")
@@ -440,7 +456,7 @@ def test_target_fund_makes_up_for_overspending() -> None:
 
 
 def test_target_fund_starts_again_after_it_ends() -> None:
-    trip = ('type: "target"', "target: 300 CAD", "amount: 300 CAD")
+    trip = ('type: "target"', "target: 300 CAD")
     trip += ('accounts: "Expenses:Fun"',)
     text = line("Trip", *trip) + line("Trip", on="2026-02-01", kind="end")
     text += line("Trip", *trip, on="2026-03-01")
@@ -491,17 +507,30 @@ def test_share() -> None:
     for month in (1, 2, 3):
         text += earn(f"2026-0{month}-01", "3000")
         text += move(f"2026-0{month}-02", "Expenses:Rent", "1000")
-    january, february, march = periods(text)[:3]
+    january, february = periods(text)[:2]
     car = find(january, "Car")
     assert (car.planned, car.funded, car.closing) == (560, 560, 560)
     assert [tier.total("used") for tier in january.tiers] == [1000, 200, 1800]
     assert [item.line.name for item in january.lines] == ["Rent", "Car", "Rest"]
-    # both stop at the target: 200, and then only 240 of the 20%
-    portions = [item for tier in february.tiers for item in tier.portions]
-    funded = [item.funded for item in portions if item.line.name == "Car"]
-    assert funded == [200, 240]
-    assert find(february, "Rest").funded == 1560
-    assert find(march, "Car").funded == 0
+    # both keep going past the target of 1000
+    assert portions_of(february, "Car") == [200, 360]
+    assert find(february, "Car").closing == 1120
+
+
+def portions_of(period: PeriodResult, name: str) -> list[Decimal]:
+    """What a line gets from each tier."""
+    portions = [item for tier in period.tiers for item in tier.portions]
+    return [item.funded for item in portions if item.line.name == name]
+
+
+def test_share_stops_if_the_line_takes_what_it_needs() -> None:
+    text = line("Car", "tier: 2", 'type: "target"', "target: 1000 CAD")
+    text += share("Car", "tier: 1", "amount: 200 CAD")
+    text += share("Car", "tier: 3", "percent: 20")
+    text += earn("2026-01-01", "700") + earn("2026-02-01", "3000")
+    text += earn("2026-03-01", "3000")
+    found = [portions_of(month, "Car") for month in periods(text)[:3]]
+    assert found == [[200, 500, 0], [200, 100, 0], [0, 0, 0]]
 
 
 def test_share_from_an_earlier_tier_counts_towards_the_suggestion() -> None:
@@ -556,7 +585,7 @@ def usd(on: str, price: str) -> str:
 
 def test_foreign_target_follows_the_price() -> None:
     """Each period uses its latest price, and a full fund is topped up if it rises."""
-    text = line("Trip", 'type: "target"', "target: 100 USD", "amount: 140 CAD")
+    text = line("Trip", 'type: "target"', "target: 100 USD")
     text += usd("2026-01-01", "1.30") + usd("2026-01-31", "1.40")
     text += usd("2026-02-10", "1.50") + usd("2026-03-10", "1.20")
     text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
@@ -585,7 +614,7 @@ def test_foreign_target_changes_the_suggestion() -> None:
 
 
 def test_foreign_target_without_a_price() -> None:
-    text = line("Trip", 'type: "target"', "target: 100 USD", "amount: 10 CAD")
+    text = line("Trip", 'type: "target"', "target: 100 USD")
     result = run(START + text + earn("2026-01-01", "500"))
     [error] = result.errors
     assert "target of 'Trip' from USD to CAD by 2026-01-31" in error.message
@@ -632,9 +661,8 @@ def test_overflow_in_a_proportional_tier() -> None:
     assert [item.funded for item in february.lines] == [300, 100, 100]
 
 
-def test_overflow_stops_at_a_target() -> None:
-    """The next overflow, or tier, gets the rest."""
-    text = line("Car", 'type: "target"', "target: 700 CAD", "overflow: TRUE")
+def test_overflow_after_a_target_that_fills_up() -> None:
+    text = line("Car", 'type: "target"', "target: 700 CAD")
     text += line("Spare", 'type: "savings"', "overflow: TRUE")
     text += earn("2026-01-01", "500") + earn("2026-02-01", "500")
     january, february = periods(text)[:2]

@@ -473,7 +473,8 @@ class _Calculator:
             planned = max(portion.result.suggested - given, ZERO)
         else:  # a target with no date takes all it can get
             planned = line.target
-        if line.type == "target":
+        if line.type == "target" and not line.has_formula:
+            # one with a formula keeps going, past its target
             since = self.saving_since[line.name]
             needed = self.needed(line, since, balance, lines) - given
             planned = min(planned, max(needed, ZERO))

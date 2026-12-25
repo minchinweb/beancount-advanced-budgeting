@@ -293,8 +293,8 @@ None of this is built yet, except where noted. The order is a suggestion.
    month.
 3. **Headings with a subtotal** for several lines (``parent`` in
    beancount-envelope-budget). Display only, with no effect on funding.
-4. **A limit on a balance** (``up-to``, in both). Target funds have this already;
-   it would let savings lines stop too.
+4. **A limit on a balance** (``up-to``, in both). Target funds stop if they
+   take what's suggested; it would let other lines stop too.
 5. **Bills that aren't yearly** (Actual's "repeat every 6 months" or "2 years").
    ``yearly_cycle`` in ``periods.py`` would need a length.
 6. **Last month's income** (Actual's "previous"). Planning from money you already

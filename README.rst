@@ -21,8 +21,8 @@ attributed funds against irregular expenses. Configured as an "annual account"
 (e.g. for house insurance or Christmas gifts), the budgeting tool will suggest
 a monthly contribution to keep the account balancing at zero over the year.
 Configured as a "target fund" (e.g. a vacation fund or car replacement fund),
-it will take contributions up to the target, and provide a suggested
-contribution amount to hit the target in time. Configured as "long term
+it will provide a suggested contribution amount to hit the target in time (and then
+stop), or take the contributions you choose. Configured as "long term
 savings", it will accept contributions without a target.
 
 Budgeting also provides for "paper" transactions to add, reduce, or clear
@@ -250,9 +250,11 @@ their balance:
   For spending spread through the year, such as gifts for birthdays and Christmas,
   leave ``due`` out: ``target`` is then the total for the calendar year, and it
   refills each January.
-- **Target**: takes contributions up to the target. The suggestion is what's
+- **Target**: saves up for something. The suggestion is what's
   missing, spread over the periods up to ``due``, and zero once that has passed.
-  Without ``due``, there's no suggestion. It fills up once: what you've spent from
+  Without ``due``, there's no suggestion. If you give it an ``amount``, ``percent`` or
+  ``overflow`` instead, it takes that every period, even past its target; to stop it,
+  budget 0 or ``suggested``. It fills up once: what you've spent from
   it counts as saved, so paying a deposit early doesn't make it save that money
   again. To save for the same thing later, add a line with a new name, or ``"end"``
   this one for at least one period.
@@ -260,7 +262,7 @@ their balance:
 
 Annual and target lines contribute the suggestion, unless you give an ``amount``,
 ``percent`` or ``overflow``. A target line with none of these and no ``due`` takes all it can
-get.
+get, up to its target.
 
 Contributions happen in the budget only; no transactions are made. If you list
 an account that you transfer savings to, the transfers count as spending, and the
@@ -315,12 +317,12 @@ tier 2, and then 20% of what reaches tier 3:
      tier: 3
      percent: 20
 
-It's still one fund, with one balance and one target, and both stop when it's full. A
+It's still one fund, with one balance and one target. A
 ``"share"`` takes a ``tier``, an ``amount``, a ``percent`` or a ``percent-of-income``
 (or several of them) or ``overflow``, and an ``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
 
-- If a line contributes what's suggested, an earlier tier's share counts towards that,
-  and a later one is extra.
+- If a line contributes what's suggested, it stops at its target, whichever tier pays.
+  An earlier tier's share counts towards the suggestion, and a later one is extra.
 - Within a tier, shares and lines are funded in the order they're written. If a line
   before it takes everything (``percent: 100``), use ``overflow`` for that line
   instead.
@@ -346,7 +348,7 @@ to that day. ``amount`` has to be in the budget's currency, but a ``target`` doe
 Each period converts the target at its latest price, so what's suggested follows the
 rate. The fund's balance stays in the budget's currency.
 
-- If the rate goes up after the fund is full, it asks for more. If it goes down, it
+- If the rate goes up after the fund is full, it's suggested to add more. If it goes down, it
   keeps what it has.
 - What you've already spent from it counts at the rate you paid.
 - Without a price, it's reported, and the target counts as zero until there is one.
@@ -367,8 +369,9 @@ It's funded last, wherever it's written, and after the tier's true-up: if the ot
 lines spend less than planned, it gets the difference. As it has no plan of its own,
 it's never short, unlike a line with ``percent: 100`` that comes after others.
 
-- Nothing reaches the tiers below, unless it's a target that fills up.
-- If a tier has several, the first gets everything, up to its target if it has one.
+- Nothing reaches the tiers below, even if it's a fund that has reached its target. To
+  fill up a target and then move on, leave out its budget and its ``due``.
+- If a tier has several, the first gets everything.
 - To change a line from ``percent`` to ``overflow``, take the other setting away with
   ``percent:``.
 - Spending that isn't in any line comes off after all the tiers, so it makes *Left*
