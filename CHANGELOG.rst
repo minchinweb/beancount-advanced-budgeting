@@ -5,6 +5,7 @@ Changelog
 - :feature:`-` Spread each period's income over tiers of budget lines, with a
   true-up for what was really spent before moving on to the next tier.
 - :feature:`-` Fund a tier's lines in order, or in proportion when money is short.
+- :feature:`-` Let several tiers pay for one line (``"share"``).
 - :feature:`-` Keep balances for annual accounts, target funds and long-term
   savings, and suggest what to contribute.
 - :feature:`-` Change fund balances with paper transactions.

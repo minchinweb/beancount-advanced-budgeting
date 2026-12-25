@@ -37,12 +37,13 @@ DEFAULT_NAME = "Budget"
 LINE_TYPES = ("expense", "annual", "target", "savings")
 PAPER = ("add", "reduce", "clear")
 FUNDING = ("in-order", "proportional")
-KINDS = ("start", "tier", "line", "adjust", "end", *PAPER, "note")
+KINDS = ("start", "tier", "line", "share", "adjust", "end", *PAPER, "note")
 #: How many values follow each kind of directive.
 VALUE_COUNTS = {"start": 0, "add": 2, "reduce": 2}
 
 SETTINGS = ("cadence", "currency", "income", "exclude", "allowance", "carry")
 TIER_KEYS = ("funding",)
+SHARE_KEYS = ("tier", "order", "amount", "percent")
 LINE_KEYS = (
     "type",
     "tier",
@@ -65,6 +66,19 @@ class BudgetError(NamedTuple):
 
 
 @dataclass(frozen=True)
+class Share:
+    """What a line gets from a tier other than its own."""
+
+    tier: int
+    order: Decimal = Decimal()
+    amount: Decimal | None = None
+    #: Of the money reaching the top of that tier.
+    percent: Decimal | None = None
+    #: Where it's written, to fund a tier in that order.
+    position: int = 0
+
+
+@dataclass(frozen=True)
 class Line:
     """One line of the budget, as it stands in one period."""
 
@@ -81,6 +95,10 @@ class Line:
     due: datetime.date | None = None
     #: The account that should hold the money until it's spent.
     asset: str | None = None
+    #: From other tiers, on top of the line's own.
+    shares: tuple[Share, ...] = ()
+    #: Where it's first written, to fund a tier in that order.
+    position: int = 0
 
     @property
     def is_fund(self) -> bool:
@@ -91,6 +109,21 @@ class Line:
     def has_formula(self) -> bool:
         """Whether you chose the contribution, instead of taking the suggestion."""
         return self.amount is not None or self.percent is not None
+
+    @property
+    def last_tier(self) -> int:
+        """The last tier that pays for it."""
+        return max([self.tier, *(share.tier for share in self.shares)])
+
+    def with_share(self, share: Share) -> Line:
+        """The line with a new share, instead of any it had from the same tier."""
+        shares = [other for other in self.shares if other.tier != share.tier]
+        for other in self.shares:
+            if other.tier == share.tier:
+                share = replace(share, position=other.position)
+        if share.amount or share.percent:
+            shares.append(share)
+        return replace(self, shares=tuple(shares))
 
 
 @dataclass(frozen=True)
@@ -103,6 +136,8 @@ class LineChange:
     entry: Custom
     once: bool = False
     ends: bool = False
+    share: Share | None = None
+    position: int = 0
 
 
 @dataclass(frozen=True)
@@ -173,13 +208,18 @@ class Budget:
             elif change.ends:
                 lines.pop(change.name, None)
             else:
-                line = lines.get(change.name) or Line(change.name)
-                lines[change.name] = replace(line, **change.values)
+                new = Line(change.name, position=change.position)
+                line = lines.get(change.name) or new
+                if change.share:
+                    lines[change.name] = line.with_share(change.share)
+                else:
+                    lines[change.name] = replace(line, **change.values)
         for change in due_once:
             if change.name in lines:
                 lines[change.name] = replace(lines[change.name], **change.values)
-        # `sorted` is stable, so otherwise they stay in the order they're written
-        return sorted(lines.values(), key=lambda line: (line.tier, line.order))
+        return sorted(
+            lines.values(), key=lambda line: (line.tier, line.order, line.position)
+        )
 
     def funding(self, tier: int, end: datetime.date) -> str:
         """How a tier shares out its money, in the period up to ``end``."""
@@ -288,6 +328,8 @@ def _check_line(line: Line) -> list[str]:
         problems.append(f"'{line.name}': type '{line.type}' takes no 'target'")
     if line.due and line.type not in ("annual", "target"):
         problems.append(f"'{line.name}': type '{line.type}' takes no 'due'")
+    if any(share.tier == line.tier for share in line.shares):
+        problems.append(f"'{line.name}' is already in tier {line.tier}")
     if line.asset and match_depth(line.asset, line.accounts):
         # moving money there would count as spending it
         problems.append(f"'{line.name}': 'asset' can't be one of its 'accounts'")
@@ -302,6 +344,8 @@ class _Reader:
         self.accounts = {e.account for e in entries if isinstance(e, Open)}
         self.budgets: dict[str, Budget] = {}
         self.errors: list[BudgetError] = []
+        #: Where each directive is in the ledger, by ``id``.
+        self.positions: dict[int, int] = {}
 
     def error(self, entry: Custom, message: str) -> None:
         self.errors.append(BudgetError(entry.meta, f"Budget: {message}", entry))
@@ -402,8 +446,20 @@ class _Reader:
                 entry,
                 once=kind == "adjust",
                 ends=kind == "end",
+                position=self.positions[id(entry)],
             )
         )
+
+    def share(self, entry: Custom, budget: Budget) -> None:
+        name = entry.values[1].value
+        values = self.values(entry, SHARE_KEYS, budget.currency, extra=("comment",))
+        if "tier" not in entry.meta:
+            self.error(entry, "a \"share\" needs a 'tier'")
+        if "amount" not in entry.meta and "percent" not in entry.meta:
+            self.error(entry, "a \"share\" needs an 'amount' or a 'percent'")
+        position = self.positions[id(entry)]
+        share = Share(**{"tier": 0, **values}, position=position)
+        budget.changes.append(LineChange(entry.date, name, {}, entry, share=share))
 
     def tier(self, entry: Custom, budget: Budget) -> None:
         values = self.values(entry, TIER_KEYS, budget.currency, extra=("comment",))
@@ -448,13 +504,15 @@ class _Reader:
         lines: dict[str, Line] = {}
         for change in budget.changes:
             line = lines.get(change.name)
-            if not line and (change.once or change.ends):
+            if not line and (change.once or change.ends or change.share):
                 self.error(change.entry, f"there is no line '{change.name}' yet")
                 continue
             if change.ends:
                 del lines[change.name]
                 continue
             line = replace(line or Line(change.name), **change.values)
+            if change.share:
+                line = line.with_share(change.share)
             for problem in _check_line(line):
                 self.error(change.entry, problem)
             if not change.once:
@@ -486,18 +544,23 @@ def read_budgets(
             if kind:
                 found.append((entry, kind))
 
+    reader.positions = {id(entry): index for index, (entry, _) in enumerate(found)}
+
     # Beancount orders a day's directives by line number, even across files. So
     # that it doesn't matter how a budget is split up, take the kinds in turn.
     for entry, kind in found:
         if kind == "start":
             reader.start(entry)
-    rank = {"line": 0, "end": 1, "adjust": 2}
+    rank = {"line": 0, "share": 1, "end": 2, "adjust": 3}
     belongs = [(entry, kind, reader.budget(entry)) for entry, kind in found]
     for entry, kind, budget in sorted(
         (item for item in belongs if item[2] and item[1] in rank),
         key=lambda item: (item[0].date, rank[item[1]]),
     ):
-        reader.change(entry, kind, budget)
+        if kind == "share":
+            reader.share(entry, budget)
+        else:
+            reader.change(entry, kind, budget)
     for entry, kind, budget in belongs:
         if budget:
             if kind == "tier":

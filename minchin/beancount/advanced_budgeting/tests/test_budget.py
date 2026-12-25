@@ -434,6 +434,79 @@ def test_annual_account_without_a_due_date() -> None:
     assert january.funded == 45
 
 
+# Lines that several tiers pay for
+
+
+def share(name: str, *settings: str, on: str = "2026-01-01") -> str:
+    return line(name, *settings, on=on, kind="share")
+
+
+CAR = line("Car", "tier: 2", 'type: "target"', "target: 1000 CAD", "amount: 200 CAD")
+CAR += share("Car", "tier: 3", "percent: 20")
+
+
+def test_share() -> None:
+    """200 from tier 2, and 20% of what reaches tier 3, in one fund."""
+    text = RENT + CAR + REST
+    for month in (1, 2, 3):
+        text += earn(f"2026-0{month}-01", "3000")
+        text += move(f"2026-0{month}-02", "Expenses:Rent", "1000")
+    january, february, march = periods(text)[:3]
+    car = find(january, "Car")
+    assert (car.planned, car.funded, car.closing) == (560, 560, 560)
+    assert [tier.total("used") for tier in january.tiers] == [1000, 200, 1800]
+    assert [item.line.name for item in january.lines] == ["Rent", "Car", "Rest"]
+    # both stop at the target: 200, and then only 240 of the 20%
+    portions = [item for tier in february.tiers for item in tier.portions]
+    funded = [item.funded for item in portions if item.line.name == "Car"]
+    assert funded == [200, 240]
+    assert find(february, "Rest").funded == 1560
+    assert find(march, "Car").funded == 0
+
+
+def test_share_from_an_earlier_tier_counts_towards_the_suggestion() -> None:
+    text = line("Bills", *BILLS, "tier: 2") + share(
+        "Bills", "tier: 1", "amount: 30 CAD"
+    )
+    january = periods(text + earn("2026-01-01", "500"))[0]
+    funded = [item.funded for tier in january.tiers for item in tier.portions]
+    assert funded == [30, 70]
+
+
+@pytest.mark.parametrize(
+    ("spent", "used"),
+    [("60", [60, 0]), ("120", [100, 20]), ("180", [100, 80]), ("-20", [-20, 0])],
+)
+def test_share_true_up(spent: str, used: list[int]) -> None:
+    """Spending uses each tier's money in turn, and the last tier has the rest."""
+    text = line("Fun", "amount: 100 CAD", 'accounts: "Expenses:Fun"')
+    text += share("Fun", "tier: 2", "amount: 50 CAD") + earn("2026-01-01", "1000")
+    january = periods(text + move("2026-01-09", "Expenses:Fun", spent))[0]
+    assert [tier.total("used") for tier in january.tiers] == used
+    assert find(january, "Fun").remaining == 150 - D(spent)
+    assert january.left == 1000 - D(spent)
+
+
+def test_shares_are_funded_in_the_order_written() -> None:
+    text = earn("2026-01-01", "1000") + move("2026-01-02", "Expenses:Fun", "0")
+    before, after = periods(CAR + REST + text)[0], periods(REST + CAR + text)[0]
+    assert (find(before, "Car").funded, find(after, "Car").funded) == (360, 200)
+    first = CAR.replace("percent: 20", "percent: 20\n  order: -1")
+    assert find(periods(REST + first + text)[0], "Car").funded == 360
+
+
+def test_share_changes_and_stops() -> None:
+    text = RENT + CAR + REST
+    text += share("Car", "tier: 3", "amount: 10 CAD", on="2026-02-01")
+    text += share("Car", "tier: 3", "percent: 0", on="2026-03-01")
+    text += "".join(earn(f"2026-0{month}-01", "2000") for month in (1, 2, 3))
+    text += "".join(
+        move(f"2026-0{month}-02", "Expenses:Rent", "1000") for month in (1, 2, 3)
+    )
+    funded = [find(month, "Car").funded for month in periods(text)[:3]]
+    assert funded == [360, 210, 200]
+
+
 # Where the money is
 
 SAVINGS = 'asset: "Assets:Savings"'
@@ -577,6 +650,10 @@ def test_expected_income_only_changes_the_open_period() -> None:
             START + line("X", "amount: 5", 'accounts: "Assets:Savings"', SAVINGS),
             "can't be one of its 'accounts'",
         ),
+        (START + RENT + share("Rnet", "tier: 2", "percent: 5"), "no line 'Rnet' yet"),
+        (START + RENT + share("Rent", "tier: 1", "percent: 5"), "already in tier 1"),
+        (START + RENT + share("Rent", "percent: 5"), "needs a 'tier'"),
+        (START + RENT + share("Rent", "tier: 2"), "needs an 'amount' or a"),
         (START + line("X", "ammount: 5"), "unknown setting 'ammount'"),
         (START + line("X", "amount: 5 USD"), "must be in CAD"),
         (START + line("X", "tier: 1.5"), "'tier' must be"),
@@ -724,13 +801,15 @@ def test_bars_stack() -> None:
 )
 def test_flows_add_up(text: str, settings: str) -> None:
     """All the money that goes into a tier comes out again."""
+    shared = share("Rent", "tier: 2", "amount: 100 CAD")
     found = periods(settings + RENT + FUN + text)
+    found += periods(settings + RENT + FUN + shared + text)
     for period in found:
         steps = stages(period)
         for stage in steps:
-            assert all(block.value >= 0 for block in stage.sources + stage.ends)
-            ends = sum(block.value - block.overspent for block in stage.ends)
-            assert all(0 <= block.overspent <= block.value for block in stage.ends)
+            assert all(block.value >= 0 for block in stage.sources)
+            ends = sum(item.value - item.overspent for item in stage.payments)
+            assert all(0 <= item.overspent <= item.value for item in stage.payments)
             assert stage.value == stage.onward + ends
         for stage, following in zip(steps, steps[1:]):
             assert stage.onward == following.arrives
@@ -739,6 +818,19 @@ def test_flows_add_up(text: str, settings: str) -> None:
             if block.label == "right":
                 assert block.filled_in == pytest.approx(block.height)
             assert block.y + block.height <= chart.height + 0.01
+
+
+def test_flow_chart_joins_tiers() -> None:
+    """A line that two tiers pay for is one block, with a ribbon from each."""
+    text = RENT + CAR + REST + earn("2026-01-01", "3000")
+    text += move("2026-01-02", "Expenses:Rent", "1000")
+    chart = flow_chart(periods(text)[0])
+    [car] = [block for block in chart.blocks if block.name == "Car"]
+    assert car.value == 560
+    ribbons = {item.name: item for item in chart.ribbons if "Car" in item.name}
+    values = {name: ribbon.value for name, ribbon in ribbons.items()}
+    assert values == {"Tier 2 to Car": 200, "Tier 3 to Car": 360}
+    assert len({ribbon.colour for ribbon in ribbons.values()}) == 2
 
 
 def test_flow_chart_says_what_is_short() -> None:

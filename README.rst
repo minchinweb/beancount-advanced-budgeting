@@ -91,6 +91,8 @@ Directive                       Meaning
 ``"tier" 2``                    Says how a tier shares out its money, from this
                                 period on
 ``"line" "Name"``               Adds a line, or changes it from this period on
+``"share" "Name"``              Gives a line money from another tier too, from
+                                this period on
 ``"adjust" "Name"``             Changes a line for this period only
 ``"end" "Name"``                Removes a line from this period on
 ``"add" "Name" 50.00 CAD``      Adds to a fund's balance, on paper
@@ -209,6 +211,35 @@ for anything. It shows this for the end of each period, or so far in the current
   made the period's transfer.
 - An ``asset`` can't also be one of the line's ``accounts``, where moving money in
   counts as spending it.
+
+One Line, Several Tiers
+-----------------------
+
+A line belongs to one tier, but others can pay for it too. This puts away 200.00 in
+tier 2, and then 20% of what reaches tier 3:
+
+.. code-block:: beancount
+
+   2026-01-01 custom "advanced-budget" "line" "Car replacement"
+     tier: 2
+     type: "target"
+     target: 20000.00 CAD
+     amount: 200.00 CAD
+
+   2026-01-01 custom "advanced-budget" "share" "Car replacement"
+     tier: 3
+     percent: 20
+
+It's still one fund, with one balance and one target, and both stop when it's full. A
+``"share"`` takes a ``tier``, an ``amount`` or a ``percent`` (or both), and an
+``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
+
+- If a line contributes what's suggested, an earlier tier's share counts towards that,
+  and a later one is extra.
+- Within a tier, shares and lines are funded in the order they're written. If a line
+  before it takes everything (``percent: 100``), give the share an ``order: -1``.
+- For an expense line, spending uses up each tier's money in turn. The last tier pays
+  for anything more.
 
 Several Accounts in One Line
 ----------------------------

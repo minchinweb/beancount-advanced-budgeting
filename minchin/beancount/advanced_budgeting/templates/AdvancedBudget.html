@@ -11,11 +11,11 @@
 {% macro link(target) -%}
   {{ url_for('extension_report', extension_name=extension.name, budget=budget.name, period=target.start|string) }}
 {%- endmacro %}
-{% macro plan(line) -%}
-  {% if line.amount is not none %}{{ money(line.amount) }}{% endif %}
-  {%- if line.amount is not none and line.percent is not none %} + {% endif %}
-  {%- if line.percent is not none %}{{ line.percent.normalize().__format__("f") }}%{% endif %}
-  {%- if line.is_fund and not line.has_formula %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
+{% macro plan(terms, line) -%}
+  {% if terms.amount is not none %}{{ money(terms.amount) }}{% endif %}
+  {%- if terms.amount is not none and terms.percent is not none %} + {% endif %}
+  {%- if terms.percent is not none %}{{ terms.percent.normalize().__format__("f") }}%{% endif %}
+  {%- if line.is_fund and terms.amount is none and terms.percent is none %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
 {%- endmacro %}
 {% macro bar(used, total) -%}
   {% set share = [(used / total * 100) if total > 0 else (100 if used > 0 else 0), 0]|max|round|int %}
@@ -181,15 +181,18 @@
   <tbody>
     {% for tier in period.tiers %}
     <tr class="flow"><td colspan="3">Tier {{ tier.number }}: money coming in{% if tier.funding == "proportional" %} <small>(shared in proportion)</small>{% endif %}</td><td class="num">{{ money(tier.inflow) }}</td><td colspan="3"></td></tr>
-    {% for result in tier.lines %}
+    {% for portion in tier.portions %}
+    {% set result = portion.result %}
     <tr>
-      <td>{{ result.line.name }}{% if result.line.is_fund %} <small>({{ result.line.type }})</small>{% endif %}</td>
-      <td class="num">{{ plan(result.line) }}</td>
-      {{ cell(result.planned) }}
-      <td class="num"{% if result.short %} title="Short by {{ money(result.short) }}"{% endif %}>{{ money(result.funded) }}{% if result.short %} <span class="bad">(short)</span>{% endif %}</td>
+      <td>{{ result.line.name }}{% if result.line.is_fund %} <small>({{ result.line.type }})</small>{% endif %}{% if portion.share %} <small>(also in tier {{ result.line.tier }})</small>{% endif %}</td>
+      <td class="num">{{ plan(portion.terms, result.line) }}</td>
+      {{ cell(portion.planned) }}
+      <td class="num"{% if portion.short %} title="Short by {{ money(portion.short) }}"{% endif %}>{{ money(portion.funded) }}{% if portion.short %} <span class="bad">(short)</span>{% endif %}</td>
+      {% if portion.share %}<td colspan="3"></td>{% else %}
       {{ cell(result.actual) }}
       <td class="num{{ " bad" if result.remaining < 0 }}">{{ money(result.remaining) }}</td>
       <td>{% if not result.line.is_fund %}{{ bar(result.actual, result.planned) }}{% elif result.line.type == "target" %}{{ bar(result.saved, result.line.target) }}{% endif %}</td>
+      {% endif %}
     </tr>
     {% endfor %}
     {% set change = tier.total("funded") - tier.total("used") %}

@@ -32,6 +32,7 @@ from .config import (
     Line,
     Note,
     Paper,
+    Share,
     first_period,
     is_within,
     match_depth,
@@ -65,6 +66,8 @@ class LineResult:
     closing: Decimal = ZERO
     #: For target funds: everything saved so far, including what's been spent.
     saved: Decimal = ZERO
+    #: How much of ``actual`` the tiers so far have dealt with.
+    settled: Decimal = ZERO
 
     @property
     def short(self) -> Decimal:
@@ -88,18 +91,44 @@ class LineResult:
 
 
 @dataclass
+class Portion:
+    """What one tier gives to a line. Most lines have only one."""
+
+    result: LineResult
+    #: For what a line gets from outside its own tier.
+    share: Share | None = None
+    planned: Decimal = ZERO
+    funded: Decimal = ZERO
+    used: Decimal = ZERO
+
+    @property
+    def line(self) -> Line:
+        return self.result.line
+
+    @property
+    def terms(self) -> Line | Share:
+        """Where its ``amount`` and ``percent`` are."""
+        return self.share or self.line
+
+    @property
+    def short(self) -> Decimal:
+        """How far the funding is below the plan."""
+        return self.planned - self.funded
+
+
+@dataclass
 class TierResult:
     """One tier in one period."""
 
     number: int
     inflow: Decimal
     funding: str
-    lines: list[LineResult] = field(default_factory=list)
+    portions: list[Portion] = field(default_factory=list)
     outflow: Decimal = ZERO
 
     def total(self, name: str) -> Decimal:
-        """Add up one of the lines' amounts, e.g. ``"planned"``."""
-        return sum((getattr(line, name) for line in self.lines), ZERO)
+        """Add up one of the portions' amounts, e.g. ``"planned"``."""
+        return sum((getattr(portion, name) for portion in self.portions), ZERO)
 
 
 @dataclass
@@ -145,7 +174,13 @@ class PeriodResult:
 
     @property
     def lines(self) -> list[LineResult]:
-        return [line for tier in self.tiers for line in tier.lines]
+        """Every line once, in the order of their own tiers."""
+        return [
+            portion.result
+            for tier in self.tiers
+            for portion in tier.portions
+            if not portion.share
+        ]
 
     @property
     def funds(self) -> list[LineResult]:
@@ -384,22 +419,24 @@ class _Calculator:
 
     def plan(
         self,
-        line: Line,
+        portion: Portion,
         inflow: Decimal,
         balance: Decimal,
-        suggested: Decimal | None,
         lines: Sequence[Line],
     ) -> Decimal:
-        """What a line should get, if there is enough money."""
-        if line.has_formula:
-            planned = (line.amount or ZERO) + inflow * (line.percent or ZERO) / 100
-        elif suggested is not None:
-            planned = suggested
+        """What a line should get from a tier, if there is enough money."""
+        line, terms = portion.line, portion.terms
+        given = portion.result.funded  # by earlier tiers
+        if portion.share or line.has_formula:
+            planned = (terms.amount or ZERO) + inflow * (terms.percent or ZERO) / 100
+        elif portion.result.suggested is not None:
+            planned = max(portion.result.suggested - given, ZERO)
         else:  # a target with no date takes all it can get
             planned = line.target
         if line.type == "target":
             since = self.saving_since[line.name]
-            planned = min(planned, self.needed(line, since, balance, lines))
+            needed = self.needed(line, since, balance, lines) - given
+            planned = min(planned, max(needed, ZERO))
         return round_money(planned)
 
     def apply_papers(self, papers: Iterable[Paper], balance: Decimal) -> Decimal:
@@ -428,26 +465,25 @@ class _Calculator:
 
     # Periods
 
-    def plan_line(
-        self,
-        line: Line,
-        period: PeriodResult,
-        inflow: Decimal,
-        flows: _Flows,
-        lines: Sequence[Line],
+    def open_line(
+        self, line: Line, period: PeriodResult, flows: _Flows, lines: Sequence[Line]
     ) -> LineResult:
-        """Work out what a line should get, before sharing out the money."""
+        """Start a line's results, before any tier gives it money."""
         result = LineResult(line, actual=flows.spent(line.name))
         self.first_seen.setdefault(line.name, period.start)
-        balance = ZERO
         if line.type == "target":
             self.saving_since.setdefault(line.name, period.start)
         if line.is_fund:
             result.opening = self.balances[line.name]
-            balance = self.apply_papers(self.papers(line, period)[0], result.opening)
+            balance = self.early_balance(result, period)
             result.suggested = self.suggest(line, period.start, balance, lines)
-        result.planned = self.plan(line, inflow, balance, result.suggested, lines)
         return result
+
+    def early_balance(self, result: LineResult, period: PeriodResult) -> Decimal:
+        """A fund's balance just before the period's contribution."""
+        if not result.line.is_fund:
+            return ZERO
+        return self.apply_papers(self.papers(result.line, period)[0], result.opening)
 
     def papers(
         self, line: Line, period: PeriodResult
@@ -463,18 +499,29 @@ class _Calculator:
         early = [paper for paper in papers if paper.date <= first_day]
         return early, papers[len(early) :]
 
-    def use(self, result: LineResult, period: PeriodResult, flows: _Flows) -> None:
-        """See how a line did, once it has its money."""
+    def use(self, portion: Portion, tier: int, is_open: bool) -> None:
+        """See what a line did with a tier's money, and add it to the line's results."""
+        result = portion.result
+        portion.used = portion.funded
+        if not portion.line.is_fund:
+            # spending uses up each tier's money in turn, and the last has the rest
+            spent = result.actual - result.settled
+            if tier != portion.line.last_tier:
+                spent = min(spent, portion.funded)
+            result.settled += spent
+            # until the period is over, assume that what's left will be spent
+            portion.used = max(portion.funded, spent) if is_open else spent
+        result.planned += portion.planned
+        result.funded += portion.funded
+        result.used += portion.used
+
+    def close_fund(
+        self, result: LineResult, period: PeriodResult, flows: _Flows
+    ) -> None:
+        """Work out a fund's balance, once it has all of its money."""
         line = result.line
-        if not line.is_fund:
-            # until the period is over, assume the rest will be spent
-            result.used = result.actual
-            if period.is_open:
-                result.used = max(result.funded, result.actual)
-            return
-        result.used = result.funded
-        early, late = self.papers(line, period)
-        balance = self.apply_papers(early, result.opening) + result.funded
+        late = self.papers(line, period)[1]
+        balance = self.early_balance(result, period) + result.funded
         result.closing = self.settle(balance, flows.spending.get(line.name, ()), late)
         result.paper = result.closing - (result.opening + result.funded - result.actual)
         self.balances[line.name] = result.closing
@@ -522,24 +569,36 @@ class _Calculator:
         if period.is_open and self.expected_income is not None:
             period.income = self.expected_income
 
+        results = [self.open_line(line, period, flows, lines) for line in lines]
+        portions = [(result.line.tier, Portion(result)) for result in results]
+        for result in results:
+            for share in result.line.shares:
+                portions.append((share.tier, Portion(result, share)))
+        portions.sort(
+            key=lambda item: (item[0], item[1].terms.order, item[1].terms.position)
+        )
+
         flow = period.income + carried
-        for number in sorted({line.tier for line in lines}):
+        for number in sorted({number for number, _ in portions}):
             tier = TierResult(number, max(flow, ZERO), budget.funding(number, end))
-            tier.lines = [
-                self.plan_line(line, period, tier.inflow, flows, lines)
-                for line in lines
-                if line.tier == number
-            ]
-            shares = share_out(
-                [result.planned for result in tier.lines], tier.inflow, tier.funding
+            tier.portions = [portion for at, portion in portions if at == number]
+            for portion in tier.portions:
+                balance = self.early_balance(portion.result, period)
+                portion.planned = self.plan(portion, tier.inflow, balance, lines)
+            funded = share_out(
+                [portion.planned for portion in tier.portions],
+                tier.inflow,
+                tier.funding,
             )
-            for result, share in zip(tier.lines, shares):
-                result.funded = share
-                self.use(result, period, flows)
+            for portion, money in zip(tier.portions, funded):
+                portion.funded = money
+                self.use(portion, number, period.is_open)
             flow -= tier.total("used")
             tier.outflow = flow
             period.tiers.append(tier)
         period.left = flow - sum(period.unbudgeted.values(), ZERO)
+        for result in period.funds:
+            self.close_fund(result, period, flows)
 
         for result in period.lines:
             self.history[result.line.name].append((start, result.actual))

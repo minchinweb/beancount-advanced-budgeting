@@ -46,7 +46,18 @@
   accounts: "Expenses:Travel"
   asset: "Assets:Savings"
 
+; Two tiers pay for this one: 200.00 here, and then a share of tier 3
+2026-01-01 custom "advanced-budget" "line" "Car replacement"
+  tier: 2
+  type: "target"
+  target: 20000.00 CAD
+  amount: 200.00 CAD
+
 ; Tier 3: everything else
+2026-01-01 custom "advanced-budget" "share" "Car replacement"
+  tier: 3
+  percent: 20
+
 2026-01-01 custom "advanced-budget" "line" "Long-term savings"
   tier: 3
   type: "savings"
