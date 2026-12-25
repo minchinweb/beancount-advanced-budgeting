@@ -141,7 +141,8 @@ Setting        Default        Meaning
                               commas; each includes everything beneath it, and
                               ``*`` is a wildcard
 ``target``     none           ``"annual"``: what a year costs. ``"target"``:
-                              how much to save up
+                              how much to save up. It can be in another
+                              currency (see `Other Currencies`_)
 ``due``        none           ``"annual"``: when the bill comes each year
                               (otherwise, December 31). ``"target"``: when to
                               reach the target
@@ -244,6 +245,30 @@ It's still one fund, with one balance and one target, and both stop when it's fu
   instead.
 - For an expense line, spending uses up each tier's money in turn. The last tier pays
   for anything more.
+
+Other Currencies
+----------------
+
+A budget is kept in one currency. Income and spending in others are converted at the
+rate on the transaction (``10.00 USD @ 1.40 CAD``), or else at the latest ``price`` up
+to that day. ``amount`` has to be in the budget's currency, but a ``target`` doesn't:
+
+.. code-block:: beancount
+
+   2026-01-01 price USD 1.40 CAD
+
+   2026-01-01 custom "advanced-budget" "line" "Trip to Boston"
+     type: "target"
+     target: 1000.00 USD
+     due: 2026-09-01
+
+Each period converts the target at its latest price, so what's suggested follows the
+rate. The fund's balance stays in the budget's currency.
+
+- If the rate goes up after the fund is full, it asks for more. If it goes down, it
+  keeps what it has.
+- What you've already spent from it counts at the rate you paid.
+- Without a price, it's reported, and the target counts as zero until there is one.
 
 Whatever Is Left
 ----------------

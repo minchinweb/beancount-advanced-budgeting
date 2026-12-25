@@ -272,3 +272,9 @@ include "budget.bean"
 2026-09-25 * "Back from savings: the rest of the vacation fund, less this month's"
   Assets:Savings  -448.75 CAD
   Assets:Chequing
+
+; For the trip to Boston, which is budgeted in US dollars
+2026-09-01 price USD 1.35 CAD
+2026-10-01 price USD 1.40 CAD
+2026-11-01 price USD 1.45 CAD
+2026-12-01 price USD 1.38 CAD

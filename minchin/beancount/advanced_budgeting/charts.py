@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 import math
 
+from beancount.core.amount import Amount
+
 from .engine import LineResult, PeriodResult
 
 WIDTH = 900
@@ -88,6 +90,8 @@ class FundCharts:
     #: What a target fund has saved, including what's been spent, and its target.
     saved: Decimal | None
     target: Decimal | None
+    #: The target as written, if it's in another currency.
+    foreign_target: Amount | None
     charts: list[Chart]
 
 
@@ -254,6 +258,7 @@ def fund_charts(periods: Sequence[PeriodResult]) -> list[FundCharts]:
                 name,
                 latest.saved if is_target else None,
                 latest.line.target if is_target else None,
+                latest.line.foreign_target if is_target else None,
                 [
                     *(
                         _chart("Close-up", labels, shown, FUND_HEIGHT, most)

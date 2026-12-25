@@ -97,6 +97,9 @@ class Line:
     accounts: tuple[str, ...] = ()
     #: "annual": the cost of a year. "target": what to save up.
     target: Decimal | None = None
+    #: The target as written, if it's in another currency. ``target`` is then its
+    #: number, until ``compute`` converts it at each period's price.
+    foreign_target: Amount | None = None
     due: datetime.date | None = None
     #: The account that should hold the money until it's spent.
     asset: str | None = None
@@ -399,6 +402,10 @@ class _Reader:
                 names = ", ".join(sorted({*known, *extra})) or "none"
                 self.error(entry, f"unknown setting '{key}' (known: {names})")
                 continue
+            if key == "target":
+                is_foreign = isinstance(value, Amount) and value.currency != currency
+                values["foreign_target"] = value if is_foreign else None
+                value = value.number if is_foreign else value
             if value is None:  # `amount:` with nothing after it: back to the default
                 if known is LINE_KEYS:
                     values[key] = Line.__dataclass_fields__[key].default

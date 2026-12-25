@@ -507,6 +507,51 @@ def test_share_changes_and_stops() -> None:
     assert funded == [360, 210, 200]
 
 
+# Targets in other currencies
+
+
+def usd(on: str, price: str) -> str:
+    return f"{on} price USD {price} CAD\n"
+
+
+def test_foreign_target_follows_the_price() -> None:
+    """Each period uses its latest price, and a full fund is topped up if it rises."""
+    text = line("Trip", 'type: "target"', "target: 100 USD", "amount: 140 CAD")
+    text += usd("2026-01-01", "1.30") + usd("2026-01-31", "1.40")
+    text += usd("2026-02-10", "1.50") + usd("2026-03-10", "1.20")
+    text += "".join(earn(f"2026-0{month}-01", "500") for month in (1, 2, 3))
+    trips = [find(month, "Trip") for month in periods(text)[:3]]
+    assert [trip.line.target for trip in trips] == [140, 150, 120]
+    assert [trip.funded for trip in trips] == [140, 10, 0]
+    assert trips[-1].closing == 150  # nothing is taken back
+
+
+def test_foreign_target_ignores_later_prices() -> None:
+    text = line("Trip", 'type: "target"', "target: 100 USD", "amount: 10 CAD")
+    text += usd("2026-01-01", "1.30") + usd("2026-01-20", "1.40")
+    [january] = periods(text, date(2026, 1, 10))
+    assert find(january, "Trip").line.target == 130
+
+
+def test_foreign_target_changes_the_suggestion() -> None:
+    text = line("Bills", *BILLS).replace("CAD", "USD")
+    text += usd("2026-01-01", "1.50") + earn("2026-01-01", "500")
+    text += line("Bills", "target: 600 CAD", on="2026-02-01")
+    january, february = periods(text)[:2]
+    assert find(january, "Bills").suggested == 150
+    # back to the budget's own currency: (600 - 150) over 11 months
+    assert find(february, "Bills").suggested == D("40.91")
+    assert find(february, "Bills").line.foreign_target is None
+
+
+def test_foreign_target_without_a_price() -> None:
+    text = line("Trip", 'type: "target"', "target: 100 USD", "amount: 10 CAD")
+    result = run(START + text + earn("2026-01-01", "500"))
+    [error] = result.errors
+    assert "target of 'Trip' from USD to CAD by 2026-01-31" in error.message
+    assert find(result.budgets[0].periods[0], "Trip").funded == 0
+
+
 # Lines that get whatever is left
 
 
@@ -1018,12 +1063,22 @@ def test_fava_page_bars_go_past_the_budget(tmp_path: Path) -> None:
         + f'{month} custom "advanced-budget" "start"\n'
         + line("Rent", "amount: 1000", 'accounts: "Expenses:Rent"', on=str(month))
         + earn(str(month), "2000")
-        + move(str(month), "Expenses:Rent", "1500"),
+        + move(str(month), "Expenses:Rent", "1500")
+        + usd(str(month), "1.50")
+        + line(
+            "Trip",
+            'type: "target"',
+            "target: 100.00 USD",
+            "amount: 10 CAD",
+            on=str(month),
+        ),
         encoding="utf-8",
     )
     client = create_app([path], load=True).test_client()
     slug = client.get("/").headers["Location"].strip("/").split("/")[0]
     page = client.get(f"/{slug}/extension/AdvancedBudget/").text
+    assert page.count(">150 <small>(100.00 USD)</small>") == 1
+    assert "saved of 150 CAD <small>(100.00 USD)</small>" in page
     # the budget is half of the bar's width
     assert 'class="used" style="width: 50.0%"' in page
     assert 'class="over" style="left: 50.0%; width: 25.0%"' in page

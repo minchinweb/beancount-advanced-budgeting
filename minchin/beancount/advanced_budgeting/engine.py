@@ -15,7 +15,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -381,6 +381,26 @@ class _Calculator:
 
     # Funds
 
+    def convert_target(self, line: Line, date: datetime.date) -> Line:
+        """The line with its target in the budget's currency, at the latest price."""
+        if not line.foreign_target:
+            return line
+        currency = self.budget.currency
+        converted = convert.convert_amount(
+            line.foreign_target, currency, self.prices, date
+        )
+        if converted.currency == currency:
+            return replace(line, target=round_money(converted.number))
+        self.error(
+            self.budget.entry,
+            f"no price to convert the target of '{line.name}' from "
+            f"{line.foreign_target.currency} to {currency} by {date}; "
+            "it counts as zero until there is one",
+            "target",
+            line.name,
+        )
+        return replace(line, target=ZERO)
+
     def spent_since(
         self, line: Line, since: datetime.date, lines: Sequence[Line]
     ) -> Decimal:
@@ -565,7 +585,8 @@ class _Calculator:
             carried=carried,
             notes=[note for note in budget.notes if start <= note.date < end],
         )
-        lines = budget.lines(start, end)
+        day = min(end - datetime.timedelta(days=1), self.today)
+        lines = [self.convert_target(line, day) for line in budget.lines(start, end)]
         targets = {line.name for line in lines if line.type == "target"}
         # one that was away, or was something else, starts again
         self.saving_since = {

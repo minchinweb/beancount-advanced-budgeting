@@ -19,6 +19,9 @@
   {%- if line.is_fund and terms.amount is none and terms.percent is none %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
   {%- endif %}
 {%- endmacro %}
+{% macro foreign(amount) -%}
+  {% if amount %} <small>({{ amount.number|format_currency(amount.currency)|incognito }} {{ amount.currency }})</small>{% endif %}
+{%- endmacro %}
 {% macro bar(used, total) -%}
   {% set share = [(used / total * 100) if total > 0 else (100 if used > 0 else 0), 0]|max|round|int %}
   {# without a budget, all of it is over #}
@@ -224,7 +227,7 @@
       <td>{{ fund.line.name }} <small>({{ fund.line.type }})</small></td>
       {{ cell(fund.opening) }}{{ cell(fund.funded) }}{{ cell(fund.actual) }}{{ cell(fund.paper) }}
       <td class="num{{ " bad" if fund.closing < 0 }}">{{ money(fund.closing) }}</td>
-      {{ cell(fund.line.target) }}
+      <td class="num">{% if fund.line.target %}{{ money(fund.line.target) }}{% endif %}{{ foreign(fund.line.foreign_target) }}</td>
       <td>{{ fund.line.due or "" }}{% if fund.line.type == "target" and fund.line.due and fund.line.due < period.start %} <small>(past)</small>{% endif %}</td>
       <td class="num">{% if fund.suggested is not none %}{{ money(fund.suggested) }}{% endif %}</td>
     </tr>
@@ -288,7 +291,7 @@
 {% for fund in view.fund_charts %}
 <h4>{{ fund.name }}</h4>
 {% if fund.target %}
-<p class="budget-progress">{{ bar(fund.saved, fund.target) }} {{ money(fund.saved) }} saved of {{ money(fund.target) }} {{ budget.currency }}</p>
+<p class="budget-progress">{{ bar(fund.saved, fund.target) }} {{ money(fund.saved) }} saved of {{ money(fund.target) }} {{ budget.currency }}{{ foreign(fund.foreign_target) }}</p>
 {% endif %}
 {% for chart in fund.charts %}{{ draw(chart, fund.name) }}{% endfor %}
 {% endfor %}

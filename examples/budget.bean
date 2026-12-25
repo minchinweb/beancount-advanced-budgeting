@@ -53,6 +53,13 @@
   target: 20000.00 CAD
   amount: 200.00 CAD
 
+; The next trip is priced in US dollars, so its target follows the exchange rate
+2026-09-01 custom "advanced-budget" "line" "Trip to Boston"
+  tier: 2
+  type: "target"
+  target: 1000.00 USD
+  due: 2027-05-01
+
 ; Tier 3: everything else
 2026-01-01 custom "advanced-budget" "share" "Car replacement"
   tier: 3

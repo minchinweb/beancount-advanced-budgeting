@@ -9,6 +9,7 @@ Changelog
 - :feature:`-` Give a line whatever its tier has left (``overflow``).
 - :feature:`-` Keep balances for annual accounts, target funds and long-term
   savings, and suggest what to contribute.
+- :feature:`-` Set a fund's target in another currency.
 - :feature:`-` Change fund balances with paper transactions.
 - :feature:`-` Change lines from a date on, or for a single period, with
   comments.
