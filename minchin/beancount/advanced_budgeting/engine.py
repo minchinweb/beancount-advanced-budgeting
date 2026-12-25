@@ -163,6 +163,8 @@ class PeriodResult:
     income: Decimal = ZERO
     #: From the period before, if the budget has ``carry``.
     carried: Decimal = ZERO
+    #: By "carry-forward" directives; negative if it's moved out.
+    moved: Decimal = ZERO
     tiers: list[TierResult] = field(default_factory=list)
     #: Spending that no line covers, by account.
     unbudgeted: dict[str, Decimal] = field(default_factory=dict)
@@ -441,6 +443,7 @@ class _Calculator:
         self,
         portion: Portion,
         inflow: Decimal,
+        income: Decimal,
         balance: Decimal,
         lines: Sequence[Line],
         rest: Decimal,
@@ -451,6 +454,7 @@ class _Calculator:
         Args:
             portion: The line, and what it asks this tier for.
             inflow: The money reaching the top of the tier.
+            income: The period's income, without anything carried.
             balance: The line's balance, before any contribution.
             lines: All of the period's lines.
             rest: What the tier has left, for an ``overflow``.
@@ -460,7 +464,11 @@ class _Calculator:
         if terms.overflow:
             planned = rest
         elif portion.share or line.has_formula:
-            planned = (terms.amount or ZERO) + inflow * (terms.percent or ZERO) / 100
+            planned = (
+                (terms.amount or ZERO)
+                + inflow * (terms.percent or ZERO) / 100
+                + income * (terms.percent_of_income or ZERO) / 100
+            )
         elif portion.result.suggested is not None:
             planned = max(portion.result.suggested - given, ZERO)
         else:  # a target with no date takes all it can get
@@ -611,7 +619,11 @@ class _Calculator:
             key=lambda item: (item[0], item[1].terms.order, item[1].terms.position)
         )
 
-        flow = period.income + carried
+        period.moved = sum(
+            (move.amount for move in budget.moves if start <= move.date < end), ZERO
+        )
+        flow = period.income + carried + period.moved
+        income = max(period.income, ZERO)
         for number in sorted({number for number, _ in portions}):
             tier = TierResult(number, max(flow, ZERO), budget.funding(number, end))
             in_tier = [portion for at, portion in portions if at == number]
@@ -620,7 +632,9 @@ class _Calculator:
             tier.portions = first + last
             for portion in first:
                 balance = self.early_balance(portion.result, period)
-                portion.planned = self.plan(portion, tier.inflow, balance, lines, ZERO)
+                portion.planned = self.plan(
+                    portion, tier.inflow, income, balance, lines, ZERO
+                )
             funded = share_out(
                 [portion.planned for portion in first], tier.inflow, tier.funding
             )
@@ -630,7 +644,9 @@ class _Calculator:
             for portion in last:  # after the true-up, so it's what's really left
                 rest = max(flow - tier.total("used"), ZERO)
                 balance = self.early_balance(portion.result, period)
-                portion.planned = self.plan(portion, tier.inflow, balance, lines, rest)
+                portion.planned = self.plan(
+                    portion, tier.inflow, income, balance, lines, rest
+                )
                 portion.funded = portion.planned
                 self.use(portion, number, period.is_open)
             flow -= tier.total("used")

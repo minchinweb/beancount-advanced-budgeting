@@ -46,6 +46,7 @@ MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 HEADING = re.compile(r"#+\s*tier\s+(\d+)\s*:?\s*(.*)", re.IGNORECASE)
 # a "$" is how spreadsheets copy an amount; it means the budget's currency
 MONEY = r"\$?\s*(\d[\d,]*(?:\.\d+)?|\.\d+)\s*([A-Z][A-Z0-9'._-]*[A-Z0-9])?"
+PERCENT = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*%(\s*of\s+income)?", re.IGNORECASE)
 TARGET = re.compile(
     MONEY + r"\s*(/\s*(?:year|yr)|(?:a|per)\s+year)?\s*(?:(?:by|due)\b)?\s*(.*)"
 )
@@ -177,26 +178,29 @@ def parse_budget(text: str) -> dict[str, Any]:
     Read a formula, such as ``50 + 10%``.
 
     Returns:
-        ``amount``, ``percent`` and ``overflow``, with ``None`` for those it doesn't
-        use.
+        ``amount``, ``percent``, ``percent-of-income`` and ``overflow``, with ``None``
+        for those it doesn't use.
 
     Raises:
         ValueError: If it isn't one.
     """
-    found: dict[str, Any] = {"amount": None, "percent": None, "overflow": None}
+    keys = ("amount", "percent", "percent-of-income", "overflow")
+    found: dict[str, Any] = dict.fromkeys(keys)
     word = text.casefold()
     if word in (REST, "overflow"):
         return {**found, "overflow": True}
     if word == SUGGESTED:
         return found
     for term in text.split("+"):
-        percent = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)\s*%", term.strip())
+        percent = PERCENT.fullmatch(term.strip())
         money = re.fullmatch(MONEY, term.strip())
-        key = "percent" if percent else "amount"
+        key = "amount"
+        if percent:
+            key = "percent-of-income" if percent[2] else "percent"
         if not (percent or money) or found[key] is not None:
             raise ValueError(
                 f"can't read the budget '{text}'; write it like 100, 10%, 100 + 10%, "
-                f"{REST}, {SUGGESTED} or {END}"
+                f"10% of income, {REST}, {SUGGESTED} or {END}"
             )
         found[key] = Decimal(percent[1]) if percent else _money(*money.groups())
     return found
@@ -265,6 +269,8 @@ def budget_cell(terms: Line | Share) -> str:
         parts.append(_number(terms.amount))
     if terms.percent is not None:
         parts.append(f"{_number(terms.percent.normalize())}%")
+    if terms.percent_of_income is not None:
+        parts.append(f"{_number(terms.percent_of_income.normalize())}% of income")
     return " + ".join(parts)
 
 

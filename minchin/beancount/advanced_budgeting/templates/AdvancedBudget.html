@@ -13,10 +13,12 @@
 {%- endmacro %}
 {% macro plan(terms, line) -%}
   {% if terms.overflow %}what's left{% else %}
-  {%- if terms.amount is not none %}{{ money(terms.amount) }}{% endif %}
-  {%- if terms.amount is not none and terms.percent is not none %} + {% endif %}
-  {%- if terms.percent is not none %}{{ terms.percent.normalize().__format__("f") }}%{% endif %}
-  {%- if line.is_fund and terms.amount is none and terms.percent is none %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
+  {%- set parts = [] %}
+  {%- if terms.amount is not none %}{% set _ = parts.append(money(terms.amount)|trim) %}{% endif %}
+  {%- if terms.percent is not none %}{% set _ = parts.append(terms.percent.normalize().__format__("f") ~ "%") %}{% endif %}
+  {%- if terms.percent_of_income is not none %}{% set _ = parts.append(terms.percent_of_income.normalize().__format__("f") ~ "% of income") %}{% endif %}
+  {%- for part in parts %}{{ part }}{% if not loop.last %} + {% endif %}{% endfor %}
+  {%- if line.is_fund and not parts %}{{ "as suggested" if line.type == "annual" or line.due else "all it can get" }}{% endif %}
   {%- endif %}
 {%- endmacro %}
 {% macro foreign(amount) -%}
@@ -211,6 +213,7 @@
         <dl>
           <dt><code>1400</code></dt><dd>a fixed amount, in {{ budget.currency }}</dd>
           <dt><code>10%</code></dt><dd>a share of all the money that reaches the tier</dd>
+          <dt><code>10% of income</code></dt><dd>a share of all the period's income, whatever reaches the tier</dd>
           <dt><code>50 + 10%</code></dt><dd>both</dd>
           <dt><code>rest</code></dt><dd>whatever the tier's other lines leave</dd>
           <dt><code>suggested</code></dt><dd>what it takes to reach the target in time</dd>
@@ -313,6 +316,7 @@
 <dl class="budget-summary">
   <div><dt>{{ "Allowance" if budget.allowance is not none else "Income" }}</dt><dd>{{ money(period.income) }} {{ budget.currency }}</dd></div>
   {% if budget.carry %}<div><dt>Carried forward</dt><dd{% if period.carried < 0 %} class="bad"{% endif %}>{{ money(period.carried) }}</dd></div>{% endif %}
+  {% if period.moved %}<div><dt>{{ "Carried in" if period.moved > 0 else "Kept for another period" }}</dt><dd>{{ money(period.moved|abs) }}</dd></div>{% endif %}
   <div><dt>Budgeted</dt><dd>{{ money(period.planned) }}</dd></div>
   <div><dt>Spent</dt><dd>{{ money(period.spent) }}</dd></div>
   <div><dt>{{ "Expected to be left" if period.is_open else "Left" }}</dt><dd{% if period.left < 0 %} class="bad"{% endif %}>{{ money(period.left) }}</dd></div>
@@ -344,7 +348,7 @@
   <thead>
     <tr>
       <th>Line</th>
-      <th title="An amount, plus a percentage of what reaches the tier">Plan</th>
+      <th title="An amount, plus a percentage of what reaches the tier, or of all the income">Plan</th>
       <th title="What the plan comes to">Budgeted ({{ budget.currency }})</th>
       <th title="What there was enough money for">Funded</th>
       <th>Spent</th>

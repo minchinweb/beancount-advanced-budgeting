@@ -9,8 +9,8 @@ itself each month based on available income; the budget is divided into
 "tiers". The first tier is living minimums (sometimes called your "monthly
 nut"), and then tiers beyond that are a combination of items that are
 completely "funded" before moving to the next items. Each budget line can be
-either a fixed amount or a percentage of the amount flowing into the top of that tier
-(or a combination of the two).
+either a fixed amount or a percentage, of the amount flowing into the top of that tier
+or of all your income (or a combination of these).
 
 The budgeting provides for a "true-up" before moving on to another tier: i.e.
 if you spend more (or less) on your Tier 1 accounts than the budget, the
@@ -91,8 +91,9 @@ without the first row, they're the first five of these:
 Column        What to write
 ============  ================================================================
 ``Line``      The line's name
-``Budget``    ``1400``, ``10%`` (of what reaches the tier), ``50 + 10%``,
-              ``rest`` (see `Whatever Is Left`_) or ``suggested``
+``Budget``    ``1400``, ``10%`` (of what reaches the tier),
+              ``10% of income``, ``50 + 10%``, ``rest`` (see
+              `Whatever Is Left`_) or ``suggested``
 ``Accounts``  Where the money is spent, with commas between them
 ``Target``    ``9000``, ``9000 by 2027-06-01``, ``600/year`` or
               ``1140/year Jun 15``. Amounts can have a currency: ``1000 USD``
@@ -174,6 +175,8 @@ Directive                       Meaning
 ``"add" "Name" 50.00 CAD``      Adds to a fund's balance, on paper
 ``"reduce" "Name" 50.00 CAD``   Takes from a fund's balance, on paper
 ``"clear" "Name"``              Sets a fund's balance to zero, on paper
+``"carry-forward" 50.00 CAD``   Adds to this period's money, without counting as
+                                income (see `Carrying Money Forward`_)
 ``"note" "Text"``               Shows a comment with this period
 ==============================  ==============================================
 
@@ -199,32 +202,34 @@ leave its value out (``amount:``).
 Lines
 -----
 
-=============  =============  ================================================
-Setting        Default        Meaning
-=============  =============  ================================================
-``type``       ``"expense"``  ``"expense"``, ``"annual"``, ``"target"`` or
-                              ``"savings"``
-``tier``       ``1``          Lower tiers are funded first
-``order``      ``0``          Within a tier, lower numbers are funded first,
-                              and then in the order they're written
-``amount``     none           A fixed amount each period
-``percent``    none           A percentage of the money reaching the top of the
-                              tier, added to ``amount``
-``overflow``   ``FALSE``      ``TRUE`` gives it whatever is left in its tier,
-                              instead of an ``amount`` or ``percent`` (see
-                              `Whatever Is Left`_)
-``accounts``   none           Where the money is spent. Separate them with
-                              commas; each includes everything beneath it, and
-                              ``*`` is a wildcard
-``target``     none           ``"annual"``: what a year costs. ``"target"``:
-                              how much to save up. It can be in another
-                              currency (see `Other Currencies`_)
-``due``        none           ``"annual"``: when the bill comes each year
-                              (otherwise, December 31). ``"target"``: when to
-                              reach the target
-``asset``      none           The account that should hold the money (see
-                              `Where the Money Is Kept`_)
-=============  =============  ================================================
+=====================  =============  ================================================
+Setting                Default        Meaning
+=====================  =============  ================================================
+``type``               ``"expense"``  ``"expense"``, ``"annual"``, ``"target"`` or
+                                      ``"savings"``
+``tier``               ``1``          Lower tiers are funded first
+``order``              ``0``          Within a tier, lower numbers are funded first,
+                                      and then in the order they're written
+``amount``             none           A fixed amount each period
+``percent``            none           A percentage of the money reaching the top of the
+                                      tier, added to ``amount``
+``percent-of-income``  none           A percentage of all the period's income, whatever
+                                      reaches the tier. It's added to the others
+``overflow``           ``FALSE``      ``TRUE`` gives it whatever is left in its tier,
+                                      instead of an ``amount`` or ``percent`` (see
+                                      `Whatever Is Left`_)
+``accounts``           none           Where the money is spent. Separate them with
+                                      commas; each includes everything beneath it, and
+                                      ``*`` is a wildcard
+``target``             none           ``"annual"``: what a year costs. ``"target"``:
+                                      how much to save up. It can be in another
+                                      currency (see `Other Currencies`_)
+``due``                none           ``"annual"``: when the bill comes each year
+                                      (otherwise, December 31). ``"target"``: when to
+                                      reach the target
+``asset``              none           The account that should hold the money (see
+                                      `Where the Money Is Kept`_)
+=====================  =============  ================================================
 
 If an account fits two lines, the one that names it most closely gets it. To put
 a transaction or a posting in a different line, give it ``budget-line``:
@@ -311,8 +316,8 @@ tier 2, and then 20% of what reaches tier 3:
      percent: 20
 
 It's still one fund, with one balance and one target, and both stop when it's full. A
-``"share"`` takes a ``tier``, an ``amount`` or a ``percent`` (or both) or
-``overflow``, and an ``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
+``"share"`` takes a ``tier``, an ``amount``, a ``percent`` or a ``percent-of-income``
+(or several of them) or ``overflow``, and an ``order``. Another one for the same tier replaces it, and ``percent: 0`` ends it.
 
 - If a line contributes what's suggested, an earlier tier's share counts towards that,
   and a later one is extra.
@@ -368,6 +373,27 @@ it's never short, unlike a line with ``percent: 100`` that comes after others.
   ``percent:``.
 - Spending that isn't in any line comes off after all the tiers, so it makes *Left*
   negative.
+
+Carrying Money Forward
+----------------------
+
+To keep some of a period's money for later, take it out with a negative
+``"carry-forward"``, and put it into another period with a positive one:
+
+.. code-block:: beancount
+
+   2026-05-20 custom "advanced-budget" "carry-forward" -1500.00 CAD
+   2026-06-01 custom "advanced-budget" "carry-forward" 1500.00 CAD
+     comment: "Kept from May"
+
+If the first period still had the money left after all its tiers, only the second is
+needed.
+
+- It joins the income at the top of tier 1, for the whole period that its date is in.
+- It isn't income, so ``10% of income`` doesn't count it again. A plain ``10%`` does, as
+  that's a share of whatever reaches the tier.
+- To move everything that's left, every period, set ``carry`` for the whole budget
+  instead (see `A Whole Budget`_). With both, don't also carry the same money by hand.
 
 Several Accounts in One Line
 ----------------------------
@@ -446,7 +472,7 @@ How It's Worked Out
 
 For each period:
 
-1. The period's own income (plus what was carried) goes to the top of tier 1.
+1. The period's own income (plus or minus what was carried) goes to the top of tier 1.
 2. The tier's lines are funded in order, each in full before the next, until the
    money runs out; or in proportion (see `When a Tier Is Short`_). An ``overflow``
    line waits until after the true-up.
@@ -459,7 +485,8 @@ For each period:
 - If a tier overspends, the next ones get nothing, and *Left* is negative.
 - Overspending a fund makes its balance negative, and doesn't affect the tiers.
   For annual and target lines, the next suggestions make up for it.
-- With ``carry``, percentages apply to the carried money again.
+- With ``carry``, percentages apply to the carried money again, except for those of
+  income.
 
 Paper transactions happen after the day's spending. On the first day of a period
 (or of the budget), they come before the contribution instead, to set an opening

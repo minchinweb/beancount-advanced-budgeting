@@ -38,20 +38,32 @@ DEFAULT_NAME = "Budget"
 LINE_TYPES = ("expense", "annual", "target", "savings")
 PAPER = ("add", "reduce", "clear")
 FUNDING = ("in-order", "proportional")
-KINDS = ("start", "tier", "table", "line", "share", "adjust", "end", *PAPER, "note")
+KINDS = (
+    "start",
+    "tier",
+    "table",
+    "line",
+    "share",
+    "adjust",
+    "end",
+    *PAPER,
+    "carry-forward",
+    "note",
+)
 #: How many values follow each kind of directive.
 VALUE_COUNTS = {"start": 0, "add": 2, "reduce": 2}
 
 SETTINGS = ("cadence", "currency", "income", "exclude", "allowance", "carry")
 TIER_KEYS = ("funding",)
 TABLE_KEYS = ("once",)
-SHARE_KEYS = ("tier", "order", "amount", "percent", "overflow")
+SHARE_KEYS = ("tier", "order", "amount", "percent", "percent-of-income", "overflow")
 LINE_KEYS = (
     "type",
     "tier",
     "order",
     "amount",
     "percent",
+    "percent-of-income",
     "overflow",
     "accounts",
     "target",
@@ -84,6 +96,8 @@ class Share:
     amount: Decimal | None = None
     #: Of the money reaching the top of that tier.
     percent: Decimal | None = None
+    #: Of all the period's income.
+    percent_of_income: Decimal | None = None
     #: Whether it gets whatever that tier's other lines leave.
     overflow: bool = False
     #: Where it's written, to fund a tier in that order.
@@ -101,6 +115,8 @@ class Line:
     amount: Decimal | None = None
     #: Of the money reaching the top of the tier.
     percent: Decimal | None = None
+    #: Of all the period's income.
+    percent_of_income: Decimal | None = None
     #: Whether it gets whatever the tier's other lines leave.
     overflow: bool = False
     accounts: tuple[str, ...] = ()
@@ -125,7 +141,8 @@ class Line:
     @property
     def has_formula(self) -> bool:
         """Whether you chose the contribution, instead of taking the suggestion."""
-        return self.overflow or self.amount is not None or self.percent is not None
+        parts = (self.amount, self.percent, self.percent_of_income)
+        return self.overflow or any(part is not None for part in parts)
 
     @property
     def last_tier(self) -> int:
@@ -138,7 +155,8 @@ class Line:
         for other in self.shares:
             if other.tier == share.tier:
                 share = replace(share, position=other.position)
-        if share.amount or share.percent or share.overflow:
+        parts = (share.amount, share.percent, share.percent_of_income, share.overflow)
+        if any(parts):
             shares.append(share)
         return replace(self, shares=tuple(shares))
 
@@ -178,6 +196,14 @@ class Paper:
 
 
 @dataclass(frozen=True)
+class Move:
+    """Money moved into a period (or out, if negative), on top of its income."""
+
+    date: datetime.date
+    amount: Decimal
+
+
+@dataclass(frozen=True)
 class Note:
     """A comment to show with a period."""
 
@@ -204,6 +230,7 @@ class Budget:
     changes: list[LineChange] = field(default_factory=list)
     tier_changes: list[TierChange] = field(default_factory=list)
     papers: list[Paper] = field(default_factory=list)
+    moves: list[Move] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
 
     def lines(self, start: datetime.date, end: datetime.date) -> list[Line]:
@@ -300,9 +327,9 @@ def _parse_value(key: str, value: Any, currency: str) -> Any:
     """
     if key in ("amount", "target", "allowance"):
         return _parse_money(key, value, currency)
-    if key == "percent":
+    if key in ("percent", "percent-of-income"):
         if not isinstance(value, Decimal) or not 0 <= value <= 100:
-            raise ValueError("'percent' must be a number from 0 to 100")
+            raise ValueError(f"'{key}' must be a number from 0 to 100")
         return value
     if key == "tier":
         if not isinstance(value, Decimal) or value < 1 or value % 1:
@@ -339,7 +366,8 @@ def _check_line(line: Line) -> list[str]:
     if line.type in ("expense", "savings") and not line.has_formula:
         problems.append(f"'{line.name}' needs an 'amount', 'percent' or 'overflow'")
     for terms in (line, *line.shares):
-        if terms.overflow and (terms.amount is not None or terms.percent is not None):
+        parts = (terms.amount, terms.percent, terms.percent_of_income)
+        if terms.overflow and any(part is not None for part in parts):
             problems.append(
                 f"'{line.name}': 'overflow' takes what's left in tier {terms.tier}, "
                 "so it can't have an 'amount' or a 'percent' too"
@@ -413,6 +441,8 @@ class _Reader:
         rest = values[1:]
         if kind == "tier":
             is_good = len(rest) == 1 and isinstance(rest[0], Decimal)
+        elif kind == "carry-forward":
+            is_good = len(rest) == 1 and isinstance(rest[0], Amount)
         else:
             is_good = len(rest) == VALUE_COUNTS.get(kind, 1) and (
                 not rest or bool(isinstance(rest[0], str) and rest[0])
@@ -422,6 +452,7 @@ class _Reader:
                 "start": "nothing",
                 "tier": "the tier's number, without quotes",
                 "table": "the table, in quotes",
+                "carry-forward": "an amount, which can be negative",
                 "note": "the text of the note",
                 "add": "a line's name and an amount",
                 "reduce": "a line's name and an amount",
@@ -442,16 +473,17 @@ class _Reader:
                 names = ", ".join(sorted({*known, *extra})) or "none"
                 self.error(entry, f"unknown setting '{key}' (known: {names})")
                 continue
+            name = key.replace("-", "_")
             if key == "target":
                 is_foreign = isinstance(value, Amount) and value.currency != currency
                 values["foreign_target"] = value if is_foreign else None
                 value = value.number if is_foreign else value
             if value is None:  # `amount:` with nothing after it: back to the default
                 if known is LINE_KEYS:
-                    values[key] = Line.__dataclass_fields__[key].default
+                    values[name] = Line.__dataclass_fields__[name].default
                 continue
             try:
-                values[key] = _parse_value(key, value, currency)
+                values[name] = _parse_value(key, value, currency)
             except ValueError as error:
                 self.error(entry, str(error))
         for key in ("income", "accounts"):
@@ -611,7 +643,10 @@ class _Reader:
         values = self.values(entry, SHARE_KEYS, budget.currency, extra=("comment",))
         if "tier" not in entry.meta:
             self.error(entry, "a \"share\" needs a 'tier'")
-        if not {"amount", "percent", "overflow"} & entry.meta.keys():
+        if (
+            not {"amount", "percent", "percent-of-income", "overflow"}
+            & entry.meta.keys()
+        ):
             self.error(entry, "a \"share\" needs an 'amount', 'percent' or 'overflow'")
         position = self.positions[id(entry)]
         share = Share(**{"tier": 0, **values}, position=position)
@@ -644,6 +679,17 @@ class _Reader:
             self.error(entry, f"there is no line '{name}'")
         budget.papers.append(Paper(entry.date, kind, name, amount, entry))
 
+    def move(self, entry: Custom, budget: Budget) -> None:
+        """Read a "carry-forward"."""
+        self.values(entry, (), budget.currency, extra=("comment",))
+        amount = entry.values[1].value
+        if amount.currency != budget.currency:
+            self.error(
+                entry,
+                f'"carry-forward" must be in {budget.currency}, not {amount.currency}',
+            )
+        budget.moves.append(Move(entry.date, amount.number))
+
     def note(self, entry: Custom, kind: str, budget: Budget) -> None:
         """Keep a "note", or the ``comment`` on any other directive."""
         if kind == "note":
@@ -652,7 +698,7 @@ class _Reader:
         else:
             text = entry.meta.get("comment")
             line = None
-            if len(entry.values) > 1 and kind != "table":
+            if len(entry.values) > 1 and kind not in ("table", "carry-forward"):
                 line = entry.values[1].value
             if kind == "tier":
                 line = f"Tier {line}"
@@ -729,6 +775,8 @@ def read_budgets(
                 reader.tier(entry, budget)
             elif kind in PAPER:
                 reader.paper(entry, kind, budget)
+            elif kind == "carry-forward":
+                reader.move(entry, budget)
             reader.note(entry, kind, budget)
     for budget in reader.budgets.values():
         reader.check_changes(budget)

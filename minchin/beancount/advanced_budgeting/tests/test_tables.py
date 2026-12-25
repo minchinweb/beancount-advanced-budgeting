@@ -204,8 +204,15 @@ def test_a_line_cannot_end_for_one_period() -> None:
 
 
 def test_cells() -> None:
-    money = {"amount": Decimal("1400.50"), "percent": None, "overflow": None}
-    assert parse_budget("$1,400.50") == money
+    found = parse_budget("$1,400.50")
+    assert found.pop("amount") == Decimal("1400.50")
+    assert set(found.values()) == {None}
+    found = parse_budget("1.5% Of Income + 10% + 50")
+    assert [found[key] for key in ("amount", "percent", "percent-of-income")] == [
+        50,
+        10,
+        Decimal("1.5"),
+    ]
     assert parse_budget("2.5% + 10")["percent"] == Decimal("2.5")
     leap = parse_target("10/year Feb 29", 2026)
     assert leap["due"] == date(2024, 2, 29)
@@ -253,6 +260,8 @@ Edit = dict[str, Any]
         {("Bills", 1): {"asset": "", "target": "900/year"}},
         {("Car", 2): {"budget": "", "target": "8000"}},
         {("Fun", 2): {"budget": "rest", "order": "3"}},
+        {("Fun", 2): {"budget": "50 + 1% of income"}},
+        {("Car", 3): {"budget": "10% + 5% of income"}},
         {("Rent", 5): {"budget": "5", "new": True}},
         {("Rent", 1): {"accounts": ""}},
         {("Rent", 1): {"type": "savings"}},

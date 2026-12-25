@@ -156,13 +156,20 @@ def _tier_stage(
 
 def stages(period: PeriodResult) -> list[Stage]:
     """Work out what goes in and comes out of each tier, starting with income."""
-    onward = max(period.income + period.carried, ZERO)
-    income = Stage("Income", INCOME, arrives=max(period.income, ZERO), onward=onward)
-    if period.carried > 0:
-        income.name, income.arrives = "Income, and carried forward", onward
-    elif period.carried < 0:
-        owed = income.arrives - onward
+    carried, moved = period.carried, period.moved
+    added = max(carried, ZERO) + max(moved, ZERO)
+    onward = max(period.income + carried + moved, ZERO)
+    arrives = max(period.income + added, ZERO)
+    income = Stage("Income", INCOME, arrives=arrives, onward=onward)
+    if added:
+        income.name = "Income, and carried forward"
+    taken = arrives - onward
+    if carried < 0:
+        owed = min(-carried, taken)
         income.pay("Over budget before", owed, BAD, owed)
+        taken -= owed
+    if moved < 0:
+        income.pay("Kept for another period", taken, LEFT, taken)
 
     result = [income]
     blocks: dict[str, Block] = {}
@@ -232,7 +239,9 @@ def flow_chart(period: PeriodResult, most: Decimal = ZERO) -> FlowChart:
     for index, stage in enumerate(steps):
         # each stage is level with its own lines, and below the ones before, so that
         # nothing crosses
-        block = Block(stage.name, stage.value, stage.colour, "above")
+        # a longer name for income would run into the first tier's
+        label = "above" if before or stage.name == "Income" else "below"
+        block = Block(stage.name, stage.value, stage.colour, label)
         block.x, block.y = gap * index, bottom
         block.height = float(stage.value) * scale
         chart.blocks.append(block)
@@ -265,7 +274,8 @@ def flow_chart(period: PeriodResult, most: Decimal = ZERO) -> FlowChart:
             _join(chart, block, end, name, value, scale, payment.colour)
         if stage.payments or index:
             bottom += GROUP_GAP
-        chart.height = max(chart.height, bottom - GROUP_GAP, block.y + block.height)
+        end_y = block.y + block.height + (ROW if label == "below" else 0)
+        chart.height = max(chart.height, bottom - GROUP_GAP, end_y)
         before = block
 
     overspent = [end for end in ends if end.overspent]
